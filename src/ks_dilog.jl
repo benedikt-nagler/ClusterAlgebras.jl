@@ -82,7 +82,35 @@ struct QuantumDilogWord
     shifts::Vector{Int}
     exponents::Vector{Int}
     signs::Vector{Int}
+
+    function QuantumDilogWord(charges::Vector{Vector{Int}}, skew::Matrix{Int},
+                              sequence::Vector{Int}, weights::Vector{Int},
+                              shifts::Vector{Int}, exponents::Vector{Int},
+                              signs::Vector{Int})
+        n = size(skew, 1)
+        size(skew, 2) == n || throw(InvalidArgument("skew form must be square, got $(size(skew))"))
+        skew == -permutedims(skew) || throw(InvalidArgument("skew form must be skew-symmetric"))
+        m = length(charges)
+        length(weights) == m   || throw(InvalidArgument("weights length $(length(weights)) must match charges length $m"))
+        length(shifts) == m    || throw(InvalidArgument("shifts length $(length(shifts)) must match charges length $m"))
+        length(exponents) == m || throw(InvalidArgument("exponents length $(length(exponents)) must match charges length $m"))
+        length(signs) == m     || throw(InvalidArgument("signs length $(length(signs)) must match charges length $m"))
+        all(γ -> length(γ) == n, charges) || throw(InvalidArgument("every charge vector must have length $n"))
+        all(>(0), weights) || throw(InvalidArgument("dilogarithm weights must be positive"))
+        all(s -> s == 1 || s == -1, signs) || throw(InvalidArgument("signs must be ±1"))
+        new(copy.(charges), copy(skew), copy(sequence), copy(weights),
+            copy(shifts), copy(exponents), copy(signs))
+    end
 end
+
+Base.:(==)(a::QuantumDilogWord, b::QuantumDilogWord) =
+    a.charges == b.charges && a.skew == b.skew && a.sequence == b.sequence &&
+    a.weights == b.weights && a.shifts == b.shifts &&
+    a.exponents == b.exponents && a.signs == b.signs
+
+Base.hash(w::QuantumDilogWord, h::UInt) =
+    hash(w.signs, hash(w.exponents, hash(w.shifts, hash(w.weights,
+         hash(w.sequence, hash(w.skew, hash(w.charges, hash(:QuantumDilogWord, h))))))))
 
 QuantumDilogWord(charges::Vector{Vector{Int}}, skew::Matrix{Int},
                  sequence::Vector{Int}, weights::Vector{Int},
@@ -156,8 +184,17 @@ end
 # ─── Truncated quantum-torus evaluation ───────────────────────────────────────
 
 # Skew form Λ(α, β) = αᵀ (w.skew) β of the word's quantum torus.
-_skew(B::Matrix{Int}, α::Vector{Int}, β::Vector{Int}) =
-    sum(α[i] * B[i, j] * β[j] for i in eachindex(α), j in eachindex(β))
+function _skew(B::Matrix{Int}, α::Vector{Int}, β::Vector{Int})
+    s = Int128(0)
+    for j in eachindex(β)
+        bj = Int128(β[j])
+        iszero(bj) && continue
+        for i in eachindex(α)
+            s += Int128(α[i]) * Int128(B[i, j]) * bj
+        end
+    end
+    return Int(s)
+end
 
 # Multiply two truncated quantum-torus elements (Dict: exponent vector →
 # coefficient in Frac(ZZ[v]), v = q^{1/2}), normal-ordering monomials via
@@ -198,13 +235,19 @@ function _qt_inv(a::Dict{Vector{Int}, T}, B::Matrix{Int}, v, D::Int) where {T}
     return inv
 end
 
-# `a^e` for any integer `e`, by repeated multiplication (and one inversion when e < 0).
+# `a^e` for any integer `e`, by binary exponentiation (and one inversion when e < 0).
 function _qt_pow(a::Dict{Vector{Int}, T}, e::Int, B::Matrix{Int}, v, D::Int) where {T}
     e == 1 && return a
+    unit = Dict{Vector{Int}, T}(zeros(Int, size(B, 1)) => one(v))
+    e == 0 && return unit
     base = e < 0 ? _qt_inv(a, B, v, D) : a
-    out = Dict{Vector{Int}, T}(zeros(Int, size(B, 1)) => one(v))
-    for _ in 1:abs(e)
-        out = _qt_mul(out, base, B, v, D)
+    k = abs(e)
+    k == 1 && return base
+    out = unit
+    while k > 0
+        isodd(k) && (out = _qt_mul(out, base, B, v, D))
+        k >>= 1
+        k > 0 && (base = _qt_mul(base, base, B, v, D))
     end
     return out
 end
@@ -218,11 +261,12 @@ end
 # The shift `s` and sign `σ` are the substitution y → σ v^s y: term n picks up σⁿ v^{ns}.
 function _dilog_factor(γ::Vector{Int}, F, v, D::Int, dk::Int, shift::Int = 0,
                        sign::Int = 1)
+    d = sum(γ)
+    d > 0 || throw(InvalidArgument("charge vector $γ must have positive total degree, got $d"))
     e = Dict{Vector{Int}, elem_type(F)}(zero(γ) => one(F))
     vk = v^dk
-    d = sum(γ)
     denom = one(F)
-    for n in 1:(d > 0 ? D ÷ d : 0)
+    for n in 1:(D ÷ d)
         denom *= vk^(2n) - 1
         e[n * γ] = divexact(vk^n, denom) * v^(n * shift) * sign^n
     end
@@ -266,10 +310,7 @@ and for `G₂` the octagon one.  These conventions (product order, sign of the s
 form, `q^{1/2}` powers, the `q^{d_k}` weighting) are pinned by the corresponding
 tests in `test/test_ks_dilog.jl`.
 """
-function ks_dilog_product(w::QuantumDilogWord; truncation_degree::Int = 6)
-    R, v0 = _ks_ring(truncation_degree)
-    F = parent(v0)
-    v = v0
+function _ks_dilog_product_in(w::QuantumDilogWord, F, v, truncation_degree::Int)
     n = size(w.skew, 1)
     result = Dict{Vector{Int}, elem_type(F)}(zeros(Int, n) => one(F))
     for (t, γ) in enumerate(w.charges)
@@ -279,6 +320,11 @@ function ks_dilog_product(w::QuantumDilogWord; truncation_degree::Int = 6)
         result = _qt_mul(result, factor, w.skew, v, truncation_degree)
     end
     return result
+end
+
+function ks_dilog_product(w::QuantumDilogWord; truncation_degree::Int = 6)
+    _, v = _ks_ring(truncation_degree)
+    return _ks_dilog_product_in(w, parent(v), v, truncation_degree)
 end
 
 """
@@ -297,18 +343,23 @@ by `X_μ ↦ X_μ (1 + X_γ)^{Λ(γ,μ)}` - the Poisson automorphism the DDP jum
 The product's own coefficients diverge as `v → 1`, so the adjoint is the only
 place the two pictures can be compared.
 """
-function ks_dilog_adjoint(w::QuantumDilogWord, μ::AbstractVector{Int};
+function ks_dilog_adjoint(w::QuantumDilogWord, μ::AbstractVector{<:Integer};
                           truncation_degree::Int = 6)
+    n = size(w.skew, 1)
+    length(μ) == n || throw(InvalidArgument(
+        "charge vector μ must have length $n, got $(length(μ))"))
     _, v = _ks_ring(truncation_degree)
     F = parent(v)
-    D = truncation_degree + sum(μ)
-    P = ks_dilog_product(w; truncation_degree = D)
-    mono = Dict{Vector{Int}, elem_type(F)}(collect(Int, μ) => one(F))
+    P = _ks_dilog_product_in(w, F, v, truncation_degree)
+    Pinv = _qt_inv(P, w.skew, v, truncation_degree)
+    μ_vec = collect(Int, μ)
+    D_shifted = truncation_degree + sum(μ_vec)
+    mono = Dict{Vector{Int}, elem_type(F)}(μ_vec => one(F))
     # P ŷ^μ P⁻¹, not the other order: this is the direction in which a single
     # factor acts by (1 + X_γ)^{+Λ(γ,μ)}, matching the DDP jump (pinned in
     # test/test_ks_dilog.jl - the opposite order gives the inverse exponent).
-    out = _qt_mul(P, mono, w.skew, v, D)
-    return _qt_mul(out, _qt_inv(P, w.skew, v, D), w.skew, v, D)
+    out = _qt_mul(P, mono, w.skew, v, D_shifted)
+    return _qt_mul(out, Pinv, w.skew, v, D_shifted)
 end
 
 """
