@@ -18,6 +18,11 @@ struct Frieze
     entries::Matrix{Int}
 end
 
+Base.:(==)(a::Frieze, b::Frieze) =
+    a.n == b.n && a.quiddity == b.quiddity && a.entries == b.entries
+Base.hash(f::Frieze, h::UInt) =
+    hash(f.entries, hash(f.quiddity, hash(f.n, hash(:Frieze, h))))
+
 # ─── Internal recurrence ──────────────────────────────────────────────────────
 #
 # Diamond rule (0-indexed math): f(r,i)*f(r,i+1) - f(r-1,i)*f(r+1,i+1) = 1
@@ -36,15 +41,15 @@ function _build_frieze_entries(quiddity::Vector{Int})
         for i in 0:n-1
             a  = i + 1
             b  = mod1(i + 2, n)
-            num = F[r, a] * F[r, b] - 1
-            den = F[r - 1, a]
+            num = Int128(F[r, a]) * Int128(F[r, b]) - Int128(1)
+            den = Int128(F[r - 1, a])
             if den == 0 || num % den != 0
                 throw(InvalidArgument(
                     "frieze recurrence: non-integer result $num/$den " *
                     "at matrix row $(r+1), column $b; " *
                     "check that the quiddity sequence is valid"))
             end
-            F[r + 1, b] = num ÷ den
+            F[r + 1, b] = _mutation_entry(Int, num ÷ den)
         end
     end
 
@@ -115,6 +120,8 @@ verify externally supplied patterns.
 function AbstractAlgebra.is_valid(f::Frieze)
     n = f.n
     F = f.entries
+    n >= 4 || return false
+    size(F) == (n + 1, n) || return false
 
     # Border rows: top (0s, 1s) and bottom (1s, 0s).  The diamond rule alone
     # holds for unbounded diamond-recurrence patterns that never close up.
@@ -133,7 +140,8 @@ function AbstractAlgebra.is_valid(f::Frieze)
     for j in 2:n
         for col in 1:n
             nc = mod1(col + 1, n)
-            F[j, col] * F[j, nc] - F[j - 1, col] * F[j + 1, nc] == 1 || return false
+            Int128(F[j, col]) * Int128(F[j, nc]) -
+                Int128(F[j - 1, col]) * Int128(F[j + 1, nc]) == 1 || return false
         end
     end
     return true
@@ -141,7 +149,10 @@ end
 
 # ─── Display ──────────────────────────────────────────────────────────────────
 
-function Base.show(io::IO, f::Frieze)
+Base.show(io::IO, f::Frieze) =
+    print(io, "Frieze(n = $(f.n), quiddity = $(f.quiddity))")
+
+function Base.show(io::IO, ::MIME"text/plain", f::Frieze)
     n = f.n
     println(io, "Frieze(n = $n, width = $(n - 3))")
     println(io, "Quiddity: $(f.quiddity)")

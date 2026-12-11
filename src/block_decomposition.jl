@@ -37,6 +37,11 @@ struct Block
     outlets :: Vector{Int}
 end
 
+Base.:(==)(a::Block, b::Block) =
+    a.label == b.label && a.B == b.B && a.outlets == b.outlets
+Base.hash(b::Block, h::UInt) =
+    hash(b.outlets, hash(b.B, hash(b.label, hash(:Block, h))))
+
 nvertices(b::Block) = size(b.B, 1)
 is_outlet(b::Block, i::Int) = i in b.outlets
 
@@ -77,6 +82,8 @@ const FST_BLOCKS = [
                        (4, 5), (4, 2), (3, 5)],                  [1]),
 ]
 
+const _BLOCK_II = FST_BLOCKS[3]
+
 """
     BlockDecomposition
 
@@ -91,6 +98,11 @@ struct BlockDecomposition
     blocks     :: Vector{Block}
     placements :: Vector{Vector{Int}}
 end
+
+Base.:(==)(a::BlockDecomposition, b::BlockDecomposition) =
+    a.blocks == b.blocks && a.placements == b.placements
+Base.hash(d::BlockDecomposition, h::UInt) =
+    hash(d.placements, hash(d.blocks, hash(:BlockDecomposition, h)))
 
 Base.length(d::BlockDecomposition) = length(d.blocks)
 
@@ -123,10 +135,11 @@ end
 # later block may touch it, so every block is discovered at its smallest vertex
 # and each decomposition is reached exactly once.
 struct _SearchState
-    B     :: Matrix{Int}
-    n     :: Int
-    usage :: Vector{Int}          # how many blocks each quiver vertex sits in
-    R     :: Matrix{Int}          # B minus what the placed blocks already give
+    B      :: Matrix{Int}
+    n      :: Int
+    usage  :: Vector{Int}          # how many blocks each quiver vertex sits in
+    locked :: BitVector            # true for vertices occupied by a dead end (no further gluing)
+    R      :: Matrix{Int}          # B minus what the placed blocks already give
 end
 
 # Arrows at a dead end can never cancel or double up: the dead end lies in one
@@ -149,6 +162,7 @@ end
 # and depend only on `v` itself; the arrow conditions come later.
 function _slot_ok(st::_SearchState, blk::Block, v::Int, i::Int, vmin::Int)
     v >= vmin || return false
+    st.locked[v] && return false
     if is_outlet(blk, i)
         return st.usage[v] <= 1
     else
@@ -206,6 +220,7 @@ function _place!(st::_SearchState, blk::Block, φ::Vector{Int})
     m = nvertices(blk)
     for i in 1:m
         st.usage[φ[i]] += 1
+        is_outlet(blk, i) || (st.locked[φ[i]] = true)
         for j in 1:m
             st.R[φ[i], φ[j]] -= blk.B[i, j]
         end
@@ -217,6 +232,7 @@ function _unplace!(st::_SearchState, blk::Block, φ::Vector{Int})
     m = nvertices(blk)
     for i in 1:m
         st.usage[φ[i]] -= 1
+        is_outlet(blk, i) || (st.locked[φ[i]] = false)
         for j in 1:m
             st.R[φ[i], φ[j]] += blk.B[i, j]
         end
@@ -235,8 +251,25 @@ function _search(st::_SearchState, v::Int, blocks::Vector{Block},
         found = _search(st, v + 1, blocks, places)
         found === nothing || return found
     end
-    st.usage[v] < 2 || return nothing
+    (st.usage[v] < 2 && !st.locked[v]) || return nothing
+    # Prefer direct (non-cancelling) :II matches on an existing oriented 3-cycle
+    # so a standalone 3-cycle decomposes as one :II block rather than three :I blocks.
+    for φ in _placements(st, _BLOCK_II, v, v)
+        if st.R[φ[1], φ[2]] > 0 && st.R[φ[2], φ[3]] > 0 && st.R[φ[3], φ[1]] > 0
+            _place!(st, _BLOCK_II, φ)
+            push!(blocks, _BLOCK_II)
+            push!(places, φ)
+            found = _search(st, v, blocks, places)
+            found === nothing || return found
+            pop!(blocks); pop!(places)
+            _unplace!(st, _BLOCK_II, φ)
+        end
+    end
+    isolated = st.usage[v] == 0 && all(iszero, @view st.B[v, :])
     for blk in FST_BLOCKS
+        if blk.label === :point && !isolated
+            continue
+        end
         for φ in _placements(st, blk, v, v)
             _place!(st, blk, φ)
             push!(blocks, blk)
@@ -290,7 +323,7 @@ function block_decomposition(q::Quiver)
     # rules out a decomposition before the search starts.
     maximum(abs, B; init = 0) <= 2 || return nothing
 
-    st = _SearchState(B, n, zeros(Int, n), copy(B))
+    st = _SearchState(B, n, zeros(Int, n), falses(n), copy(B))
     return _search(st, 1, Block[], Vector{Int}[])
 end
 

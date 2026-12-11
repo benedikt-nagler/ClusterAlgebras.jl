@@ -31,6 +31,11 @@ struct ClusterFan
     truncated :: Bool
 end
 
+Base.:(==)(a::ClusterFan, b::ClusterFan) =
+    a.rays == b.rays && a.cones == b.cones && a.truncated == b.truncated
+Base.hash(f::ClusterFan, h::UInt) =
+    hash(f.truncated, hash(f.cones, hash(f.rays, hash(:ClusterFan, h))))
+
 """
     ClusterComplex
 
@@ -46,6 +51,11 @@ struct ClusterComplex
     facets    :: Vector{Vector{Int}}
     truncated :: Bool
 end
+
+Base.:(==)(a::ClusterComplex, b::ClusterComplex) =
+    a.vertices == b.vertices && a.facets == b.facets && a.truncated == b.truncated
+Base.hash(cc::ClusterComplex, h::UInt) =
+    hash(cc.truncated, hash(cc.facets, hash(cc.vertices, hash(:ClusterComplex, h))))
 
 is_truncated(f::ClusterFan)     = f.truncated
 is_truncated(cc::ClusterComplex) = cc.truncated

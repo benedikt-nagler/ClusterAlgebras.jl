@@ -48,6 +48,16 @@ end
 
 Base.length(fp::ForklessPart)           = length(fp.quivers)
 Base.getindex(fp::ForklessPart, i::Int) = fp.quivers[i]
+Base.firstindex(fp::ForklessPart)       = firstindex(fp.quivers)
+Base.lastindex(fp::ForklessPart)        = lastindex(fp.quivers)
+Base.eachindex(fp::ForklessPart)        = eachindex(fp.quivers)
+Base.iterate(fp::ForklessPart)          = iterate(fp.quivers)
+Base.iterate(fp::ForklessPart, st)      = iterate(fp.quivers, st)
+Base.eltype(::Type{ForklessPart})       = Quiver
+Base.:(==)(a::ForklessPart, b::ForklessPart) =
+    a.quivers == b.quivers && a.adj == b.adj && a.kind == b.kind && a.truncated == b.truncated
+Base.hash(fp::ForklessPart, h::UInt) =
+    hash(fp.truncated, hash(fp.kind, hash(fp.adj, hash(fp.quivers, hash(:ForklessPart, h)))))
 is_truncated(fp::ForklessPart)          = fp.truncated
 
 function Base.show(io::IO, fp::ForklessPart)
@@ -193,31 +203,33 @@ function pre_fork_vertices(q::Quiver)
     n = q.n_mutable
     n >= 4 || return nothing
     B = q.B
-    rest = Vector{Int}(undef, n - 1)
 
-    for k in 1:n, kp in (k + 1):n
-        # Both deletions must be forks with a common point of return.  Vertices
-        # are renumbered by deletion, so map the returned index back.
+    # Precompute point_of_return for each single-vertex deletion in O(n) calls.
+    por = Vector{Union{Int, Nothing}}(undef, n)
+    for k in 1:n
         Sk = [v for v in 1:n if v != k]
-        Skp = [v for v in 1:n if v != kp]
         rk = point_of_return(_induced(q, Sk))
-        rk === nothing && continue
-        rkp = point_of_return(_induced(q, Skp))
-        rkp === nothing && continue
-        Sk[rk] == Skp[rkp] || continue
-        r = Sk[rk]
+        por[k] = rk === nothing ? nothing : Sk[rk]
+    end
 
-        # Stopovers: k′ → i → k or k → i → k′ for some third vertex i.
-        stopover = false
-        for i in 1:n
-            (i == k || i == kp) && continue
-            if (B[kp, i] > 0 && B[i, k] > 0) || (B[i, kp] > 0 && B[k, i] > 0)
-                stopover = true
-                break
+    for k in 1:n
+        r = por[k]
+        r === nothing && continue
+        for kp in (k + 1):n
+            por[kp] == r || continue
+
+            # Stopovers: k′ → i → k or k → i → k′ for some third vertex i.
+            stopover = false
+            for i in 1:n
+                (i == k || i == kp) && continue
+                if (B[kp, i] > 0 && B[i, k] > 0) || (B[i, kp] > 0 && B[k, i] > 0)
+                    stopover = true
+                    break
+                end
             end
+            stopover && continue
+            return (r = r, k = k, k′ = kp)
         end
-        stopover && continue
-        return (r = r, k = k, k′ = kp)
     end
     return nothing
 end
