@@ -203,6 +203,52 @@
         @test r.status == :unknown
     end
 
+    @testset "mgs_length_spectrum" begin
+        # Aₙ: lengths fill [n, n(n+1)/2] (shortest = rank, longest = number
+        # of positive roots).
+        for n in 1:4
+            r = mgs_length_spectrum(Quiver(:A, n))
+            @test r.status == :exact
+            @test r.lengths == collect(n:(n * (n + 1) ÷ 2))
+        end
+
+        # Kase (2015) Thm 5.3: Ã_{n,1} has lengths exactly [n+1, n(n+3)/2].
+        # Affine, so infinite green paths exist; the length budget sits above
+        # the maximum and the answer must still be :exact.
+        for n in 1:4
+            B = zeros(Int, n + 1, n + 1)
+            for i in 1:n; B[i, i + 1] = 1; B[i + 1, i] = -1; end
+            B[1, n + 1] += 1; B[n + 1, 1] -= 1
+            q = Quiver(B)
+            r = mgs_length_spectrum(q; max_length = n * (n + 3) ÷ 2 + 4)
+            @test r.status == :exact
+            @test r.lengths == collect((n + 1):(n * (n + 3) ÷ 2))
+            @test all(verify_mutation_sequence(q, w).valid && length(w) == len
+                      for (len, w) in r.witnesses)
+        end
+
+        # Agrees with full enumeration where that is feasible, including a
+        # non-acyclic seed (the oriented 3-cycle, mutation class A₃).
+        for q in (Quiver(:D, 4), Quiver([0 1 -1; -1 0 1; 1 -1 0]))
+            seqs = maximal_green_sequences(Seed(q); max_count = 10^6)
+            @test mgs_length_spectrum(q).lengths == sort(unique(length.(seqs)))
+        end
+
+        # Markov: no MGS, so no lengths at any budget; exact below the budget.
+        r = mgs_length_spectrum(Quiver([0 2 -2; -2 0 2; 2 -2 0]); max_length = 8)
+        @test r.status == :exact && isempty(r.lengths)
+
+        # A budget cut reports :unknown, never a false gap.
+        @test mgs_length_spectrum(Quiver(:A, 4); max_states = 3).status == :unknown
+        # The overflow guard that bites mgs_search here bites this search too.
+        wild = Quiver([0 2 0 2 0; -2 0 2 -2 -2; 0 -2 0 2 0; -2 2 -2 0 -2; 0 2 0 2 0])
+        @test mgs_length_spectrum(wild; max_length = 10).status == :unknown
+
+        # Seed and Quiver entry points agree.
+        @test mgs_length_spectrum(Seed(Quiver(:A, 3))).lengths ==
+              mgs_length_spectrum(extend(Seed(Quiver(:A, 3)))).lengths
+    end
+
     @testset "verify_mutation_sequence" begin
         a2 = Seed(Quiver(:A, 2))
 

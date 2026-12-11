@@ -110,12 +110,12 @@ function dt_transformation(s::Seed;
                               "seed (C-matrix = identity); mutate after, not before"))
 
     if seq === nothing
-        found = maximal_green_sequences(s; max_length, max_count = 1)
-        isempty(found) &&
+        res = mgs_search(s; max_length)
+        res.status === :found ||
             throw(InvalidArgument("no maximal green sequence found within " *
-                                  "max_length = $max_length; none may exist " *
-                                  "(e.g. the Markov quiver has no MGS)"))
-        seq = found[1]
+                                  "max_length = $max_length (status = $(res.status)); " *
+                                  "none may exist (e.g. the Markov quiver has no MGS)"))
+        seq = res.sequence
     end
 
     final = _replay_green(s, seq).final

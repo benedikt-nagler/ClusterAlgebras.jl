@@ -59,14 +59,31 @@ mutation-finite quivers of moderate rank the defaults are sufficient; raise
 Returns a `Vector{Vector{Int}}`; each inner vector lists the mutable vertex
 indices mutated in order.
 """
-function maximal_green_sequences(s::Seed; max_length::Int = 100, max_count::Int = 1000)
+function _initial_BC_int128(s::Seed)
     n = s.quiver.n_mutable
     B = Int128.(s.quiver.B[1:n, 1:n])
     if s isa Seed{PrincipalCoefficients}
         C = Int128.(cmatrix(s))
+    elseif isempty(s.mutation_path)
+        C = zeros(Int128, n, n)
+        for i in 1:n; C[i, i] = 1; end
     else
-        C = zeros(Int128, n, n); for i in 1:n; C[i, i] = 1; end
+        # Replay the mutation path on integer (B, C) without symbolic overhead.
+        B0 = copy(B)
+        for k in reverse(s.mutation_path); B0 = _mutate_matrix(B0, k); end
+        C = zeros(Int128, n, n)
+        for i in 1:n; C[i, i] = 1; end
+        Bcur = B0
+        for k in s.mutation_path
+            C = _mutate_C(C, Bcur, k)
+            Bcur = _mutate_matrix(Bcur, k)
+        end
     end
+    return n, B, C
+end
+
+function maximal_green_sequences(s::Seed; max_length::Int = 100, max_count::Int = 1000)
+    n, B, C = _initial_BC_int128(s)
     results = Vector{Vector{Int}}()
 
     # DFS on (B, C) integer matrices only - greenness and the mutation
@@ -98,6 +115,8 @@ function maximal_green_sequences(s::Seed; max_length::Int = 100, max_count::Int 
 
     return results
 end
+
+maximal_green_sequences(q::Quiver; kwargs...) = maximal_green_sequences(Seed(q); kwargs...)
 
 """
     mgs_search(s::Seed; max_length::Int=100, max_nodes::Int=10^6)
@@ -146,13 +165,7 @@ Only existence and minimality are decided here, so use it when the answer is
 wanted rather than the list.
 """
 function mgs_search(s::Seed; max_length::Int = 100, max_nodes::Int = 10^6)
-    n = s.quiver.n_mutable
-    B0 = Int128.(s.quiver.B[1:n, 1:n])
-    if s isa Seed{PrincipalCoefficients}
-        C0 = Int128.(cmatrix(s))
-    else
-        C0 = zeros(Int128, n, n); for i in 1:n; C0[i, i] = 1; end
-    end
+    n, B0, C0 = _initial_BC_int128(s)
 
     notfound = (status = :unknown, min_length = nothing, sequence = nothing)
 
@@ -197,6 +210,119 @@ function mgs_search(s::Seed; max_length::Int = 100, max_nodes::Int = 10^6)
     truncated && return (status = :none_within_length, min_length = nothing, sequence = nothing)
     return (status = :none, min_length = nothing, sequence = nothing)
 end
+
+mgs_search(q::Quiver; kwargs...) = mgs_search(Seed(q); kwargs...)
+
+# A green-search state up to relabelling the vertices. The columns of C are
+# distinct (C is invertible), so sorting them fixes the permutation, which is
+# then applied to B on rows and columns alike.
+function _canonical_state(B::Matrix{Int128}, C::Matrix{Int128})
+    p = sortperm(collect(eachcol(C)))
+    return (B[p, p], C[:, p])
+end
+
+"""
+    mgs_length_spectrum(s::Seed; max_length::Int = 100, max_states::Int = 10^6)
+        → (status = ::Symbol, lengths = ::Vector{Int},
+           witnesses = ::Dict{Int,Vector{Int}}, max_length = ::Int)
+
+List the lengths up to `max_length` that the maximal green sequences of `s`
+can have, with one sequence of each length as a witness.
+
+Use it in place of [`maximal_green_sequences`](@ref) when only the lengths
+matter. It visits green states up to relabelling and never lists sequences, so
+it reaches lengths at which the full list runs to millions.
+
+With `status == :exact`, `lengths` holds every MGS length up to `max_length`
+and nothing else. A length missing between two listed ones is then a certified
+gap. With `status == :unknown`, the state budget or the overflow guard of
+[`mgs_search`](@ref) cut the search: listed lengths keep their witnesses, and
+missing ones prove nothing. Brüstle, Dupont and Pérotin (2013) conjecture that
+the lengths always form an interval.
+
+# Examples
+```jldoctest
+julia> r = mgs_length_spectrum(Quiver(:A, 3));
+
+julia> (r.status, r.lengths)
+(:exact, [3, 4, 5, 6])
+
+julia> verify_mutation_sequence(Quiver(:A, 3), r.witnesses[6]).valid
+true
+
+julia> markov = Quiver([0 2 -2; -2 0 2; 2 -2 0]);
+
+julia> mgs_length_spectrum(markov; max_length = 8).lengths
+Int64[]
+```
+"""
+function mgs_length_spectrum(s::Seed; max_length::Int = 100, max_states::Int = 10^6)
+    n = s.quiver.n_mutable
+    B0 = Int128.(s.quiver.B[1:n, 1:n])
+    if s isa Seed{PrincipalCoefficients}
+        C0 = Int128.(cmatrix(s))
+    else
+        C0 = zeros(Int128, n, n); for i in 1:n; C0[i, i] = 1; end
+    end
+
+    # memo[canonical state] = (budget, first brick of one MGS completion for
+    # each completion length ≤ budget). The green state graph has no cycles
+    # (torsion classes grow strictly), but one state is reachable along paths
+    # of different lengths, so an entry is recomputed when a larger budget
+    # asks for it.
+    memo = Dict{Tuple{Matrix{Int128},Matrix{Int128}},Tuple{Int,Dict{Int,Vector{Int128}}}}()
+    incomplete = Ref(false)
+
+    function visit(B, C, budget)
+        key = _canonical_state(B, C)
+        hit = get(memo, key, nothing)
+        hit !== nothing && hit[1] >= budget && return filter(p -> p.first <= budget, hit[2])
+        if length(memo) >= max_states
+            incomplete[] = true
+            return Dict{Int,Vector{Int128}}()
+        end
+        out = Dict{Int,Vector{Int128}}()
+        greens = [k for k in 1:n if all(>=(0), view(C, :, k))]
+        if isempty(greens)
+            all(k -> all(<=(0), view(C, :, k)), 1:n) && (out[0] = Int128[])
+        elseif budget > 0
+            for k in greens
+                B2, C2 = _mutate_matrix(B, k), _mutate_C(C, B, k)
+                if max(maximum(abs, B2), maximum(abs, C2)) > _MGS_ENTRY_LIMIT
+                    incomplete[] = true    # prune: can only lose lengths
+                    continue
+                end
+                for len in keys(visit(B2, C2, budget - 1))
+                    haskey(out, len + 1) || (out[len + 1] = C[:, k])
+                end
+            end
+        end
+        memo[key] = (budget, out)
+        return out
+    end
+
+    root = visit(B0, C0, max_length)
+
+    # Replay the stored first bricks into a mutation word. Bricks are
+    # label-free, so the canonical relabelling in the memo does not matter.
+    function witness(len)
+        B, C, word = B0, C0, Int[]
+        for remaining in len:-1:1
+            brick = memo[_canonical_state(B, C)][2][remaining]
+            k = findfirst(j -> view(C, :, j) == brick, 1:n)
+            push!(word, k)
+            B, C = _mutate_matrix(B, k), _mutate_C(C, B, k)
+        end
+        return word
+    end
+
+    lengths = sort!(collect(keys(root)))
+    return (status = incomplete[] ? :unknown : :exact, lengths = lengths,
+            witnesses = Dict(len => witness(len) for len in lengths),
+            max_length = max_length)
+end
+
+mgs_length_spectrum(q::Quiver; kwargs...) = mgs_length_spectrum(Seed(q); kwargs...)
 
 # ─── Reddening (green-to-red) sequences ──────────────────────────────────────
 #
@@ -405,17 +531,24 @@ If `s` has `TrivialCoefficients` it is first extended to principal coefficients
 matrix.  Rendered by `plot_green_sequence` in the Makie extension.
 """
 function green_sequence_signs(s::Seed, seq::AbstractVector{<:Integer})
-    sp = s isa Seed{PrincipalCoefficients} ? s : extend(s)
-    n = sp.quiver.n_mutable
+    n, B, C = _initial_BC_int128(s)
     signs = Matrix{Symbol}(undef, length(seq) + 1, n)
     for k in 1:n
-        signs[1, k] = _cvector_sign(c_vector(sp, k))
+        signs[1, k] = _cvector_sign(@view C[:, k])
     end
-    for (t, j) in enumerate(seq)
-        sp = mutate(sp, j)
+    for (t, j_raw) in enumerate(seq)
+        j = Int(j_raw)
+        n_tot = nvertices(s.quiver)
+        1 <= j <= n_tot || throw(InvalidVertex(j, n_tot))
+        j <= n || throw(FrozenVertexMutation(j, n))
+        C = _mutate_C(C, B, j)
+        B = _mutate_matrix(B, j)
         for k in 1:n
-            signs[t + 1, k] = _cvector_sign(c_vector(sp, k))
+            signs[t + 1, k] = _cvector_sign(@view C[:, k])
         end
     end
     return signs
 end
+
+green_sequence_signs(q::Quiver, seq::AbstractVector{<:Integer}) =
+    green_sequence_signs(Seed(q), seq)
