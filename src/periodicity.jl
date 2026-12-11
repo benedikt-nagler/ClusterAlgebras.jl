@@ -42,7 +42,7 @@ julia> mutation_period(Seed(Quiver(:A, 2)), [1, 2])   # pentagon recurrence
 5
 ```
 """
-function mutation_period(s::Seed, seq::AbstractVector{Int}; max_period::Int=100)
+function mutation_period(s::Seed, seq::AbstractVector{<:Integer}; max_period::Int=100)
     max_period >= 1 ||
         throw(InvalidArgument("max_period must be ≥ 1, got $max_period"))
     isempty(seq) &&
@@ -121,8 +121,13 @@ function y_system(s::Seed{PrincipalCoefficients}; max_period::Int=100)
         current = mutate(current, part)
         y = y_variables(current)
         push!(trajectory, y)
-        if _find_relabeling(B0, y0, current.quiver.B, y) !== nothing
-            return (period = t, y_trajectory = trajectory)
+        σ = _find_relabeling(B0, y0, current.quiver.B, y)
+        if σ !== nothing
+            next_part = parts[mod1(t + 1, 2)]
+            if length(sinks) == length(next_part) &&
+               all(v -> σ[v] in next_part, sinks)
+                return (period = t, y_trajectory = trajectory)
+            end
         end
     end
     return (period = nothing, y_trajectory = trajectory)

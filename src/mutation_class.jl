@@ -30,6 +30,16 @@ end
 
 Base.length(mc::MutationClass)           = length(mc.quivers)
 Base.getindex(mc::MutationClass, i::Int) = mc.quivers[i]
+Base.firstindex(mc::MutationClass)       = firstindex(mc.quivers)
+Base.lastindex(mc::MutationClass)        = lastindex(mc.quivers)
+Base.eachindex(mc::MutationClass)        = eachindex(mc.quivers)
+Base.iterate(mc::MutationClass)          = iterate(mc.quivers)
+Base.iterate(mc::MutationClass, st)      = iterate(mc.quivers, st)
+Base.eltype(::Type{MutationClass})       = Quiver
+Base.:(==)(a::MutationClass, b::MutationClass) =
+    a.quivers == b.quivers && a.adj == b.adj && a.truncated == b.truncated
+Base.hash(mc::MutationClass, h::UInt) =
+    hash(mc.truncated, hash(mc.adj, hash(mc.quivers, hash(:MutationClass, h))))
 """
     is_truncated(x) → Bool
 
@@ -64,21 +74,24 @@ the search from hanging.
 """
 function mutation_class(q::Quiver; max_quivers::Int = 1000,
                         up_to_isomorphism::Bool = false)
-    _key(qi) = up_to_isomorphism ? (canonical_form(qi).B, qi.d) : qi.B
-
-    seen    = Dict{Any, Int}()
-    quivers = Quiver[]
-    adj     = Vector{Vector{Int}}()
-
-    function _add!(qi)
-        push!(quivers, qi)
-        push!(adj, Int[])
-        j = length(quivers)
-        seen[_key(qi)] = j
-        j
+    max_quivers >= 1 || throw(InvalidArgument("max_quivers must be ≥ 1, got $max_quivers"))
+    if up_to_isomorphism
+        return _mutation_class_loop(q, max_quivers,
+                                    Dict{Tuple{Matrix{Int}, Vector{Int}}, Int}(),
+                                    qi -> begin
+                                        c = canonical_form(qi)
+                                        (c.B, c.d)
+                                    end)
+    else
+        return _mutation_class_loop(q, max_quivers, Dict{Matrix{Int}, Int}(), qi -> qi.B)
     end
+end
 
-    _add!(q)
+function _mutation_class_loop(q::Quiver, max_quivers::Int, seen::Dict{K, Int},
+                              keyfn::F) where {K, F}
+    quivers = Quiver[q]
+    adj     = Vector{Vector{Int}}([Int[]])
+    seen[keyfn(q)] = 1
     queue = [1]
     head  = 1
 
@@ -88,18 +101,22 @@ function mutation_class(q::Quiver; max_quivers::Int = 1000,
 
         for k in 1:qi.n_mutable
             qk  = mutate(qi, k)
-            key = _key(qk)
-            if !haskey(seen, key)
+            key = keyfn(qk)
+            j   = get(seen, key, 0)
+            if j == 0
                 length(quivers) >= max_quivers &&
                     return MutationClass(quivers, adj, true)
-                j = _add!(qk)
+                push!(quivers, qk)
+                push!(adj, Int[])
+                j = length(quivers)
+                seen[key] = j
                 push!(queue, j)
             end
-            push!(adj[i], seen[key])
+            push!(adj[i], j)
         end
     end
 
-    MutationClass(quivers, adj, false)
+    return MutationClass(quivers, adj, false)
 end
 
 # ─── ExchangeGraph ─────────────────────────────────────────────────────────────
@@ -127,15 +144,25 @@ end
 
 Base.length(eg::ExchangeGraph)           = length(eg.seeds)
 Base.getindex(eg::ExchangeGraph, i::Int) = eg.seeds[i]
+Base.firstindex(eg::ExchangeGraph)       = firstindex(eg.seeds)
+Base.lastindex(eg::ExchangeGraph)        = lastindex(eg.seeds)
+Base.eachindex(eg::ExchangeGraph)        = eachindex(eg.seeds)
+Base.iterate(eg::ExchangeGraph)          = iterate(eg.seeds)
+Base.iterate(eg::ExchangeGraph, st)      = iterate(eg.seeds, st)
+Base.eltype(::Type{ExchangeGraph{S}}) where {S} = S
+Base.:(==)(a::ExchangeGraph, b::ExchangeGraph) =
+    a.seeds == b.seeds && a.adj == b.adj && a.truncated == b.truncated
+Base.hash(eg::ExchangeGraph, h::UInt) =
+    hash(eg.truncated, hash(eg.adj, hash(eg.seeds, hash(:ExchangeGraph, h))))
 is_truncated(eg::ExchangeGraph)          = eg.truncated
 
-# Identify a seed by its ordered tuple of d-vectors.
+# Identify a seed by its ordered list of d-vectors.
 # Using integer vectors rather than the cluster variable expressions themselves
 # avoids expensive rational-function comparisons while remaining correct for all
 # finite types.
 function _seed_key(s::Seed)
     dvecs = [denominator_vector(s, k) for k in 1:length(s.cluster)]
-    Tuple(sort(dvecs))   # unordered: identifies clusters regardless of variable order
+    return sort!(dvecs)
 end
 
 """
@@ -149,19 +176,12 @@ For finite-type cluster algebras `length(exchange_graph(s))` equals the number
 of clusters (e.g. 5 for A₂, 14 for A₃, 50 for D₄).
 """
 function exchange_graph(s::S; max_seeds::Int = 1000) where {S <: Seed}
-    seen  = Dict{Any, Int}()
-    seeds = S[]
-    adj   = Vector{Vector{Int}}()
+    max_seeds >= 1 || throw(InvalidArgument("max_seeds must be ≥ 1, got $max_seeds"))
+    seen  = Dict{Vector{Vector{Int}}, Int}()
+    seeds = S[s]
+    adj   = Vector{Vector{Int}}([Int[]])
+    seen[_seed_key(s)] = 1
 
-    function _add!(si)
-        push!(seeds, si)
-        push!(adj, Int[])
-        j = length(seeds)
-        seen[_seed_key(si)] = j
-        j
-    end
-
-    _add!(s)
     queue = [1]
     head  = 1
 
@@ -172,17 +192,21 @@ function exchange_graph(s::S; max_seeds::Int = 1000) where {S <: Seed}
         for k in 1:si.quiver.n_mutable
             sk  = mutate(si, k)
             key = _seed_key(sk)
-            if !haskey(seen, key)
+            j   = get(seen, key, 0)
+            if j == 0
                 length(seeds) >= max_seeds &&
                     return ExchangeGraph(seeds, adj, true)
-                j = _add!(sk)
+                push!(seeds, sk)
+                push!(adj, Int[])
+                j = length(seeds)
+                seen[key] = j
                 push!(queue, j)
             end
-            push!(adj[i], seen[key])
+            push!(adj[i], j)
         end
     end
 
-    ExchangeGraph(seeds, adj, false)
+    return ExchangeGraph(seeds, adj, false)
 end
 
 # ─── Display ──────────────────────────────────────────────────────────────────

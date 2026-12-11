@@ -48,8 +48,8 @@ Computed exactly in `Int128` to handle the large values of types E₇ and E₈.
 function n_clusters(rs::RootSystem)
     h  = rs.coxeter_number
     ds = rs.exponents .+ 1          # degrees dᵢ = eᵢ + 1
-    num = prod(Int128(h + d) for d in ds)
-    den = prod(Int128(d)     for d in ds)
+    num = prod(BigInt(h + d) for d in ds; init = big(1))
+    den = prod(BigInt(d)     for d in ds; init = big(1))
     return Int(num ÷ den)
 end
 
@@ -67,7 +67,7 @@ over components (`A1 ⊔ A5` has 2·132 = 264 clusters, not the 833 of E₆).
 function n_clusters(q::Quiver)
     # Multiplicative over irreducible components (Cartesian product of exchange
     # graphs).  cartan_types throws unless q is finite type.
-    return prod(n_clusters(RootSystem(t, r)) for (t, r) in cartan_types(q); init = 1)
+    return Int(prod(BigInt(n_clusters(RootSystem(t, r))) for (t, r) in cartan_types(q); init = big(1)))
 end
 
 # ─── Combinatorial counts from the exchange graph ────────────────────────────
@@ -81,7 +81,7 @@ function _cluster_complex_data(eg::ExchangeGraph)
 
     for i in 1:length(eg)
         s     = eg[i]::Seed
-        n     = length(s.cluster)
+        n     = s.quiver.n_mutable
         cidxs = Int[]
         for k in 1:n
             dv = denominator_vector(s, k)
@@ -124,12 +124,13 @@ function _f_vector_from_facets(facets::Vector{Vector{Int}})
     n = length(facets[1])
 
     # faces[k+1] = set of sorted k-subsets that appear in some facet
-    faces = [Set{NTuple{k, Int}}() for k in 0:n]
+    faces = [Set{Vector{Int}}() for _ in 0:n]
 
     for cl in facets
-        for k in 0:n
+        for k in 1:n
+            fk = faces[k+1]
             for combo in _combinations(cl, k)
-                push!(faces[k+1], NTuple{k, Int}(combo))
+                push!(fk, combo)
             end
         end
     end

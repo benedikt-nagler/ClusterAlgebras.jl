@@ -91,10 +91,10 @@ function _exponents(type::Symbol, n::Int)
 end
 
 function _weyl_group_order(type::Symbol, n::Int)
-    type === :A && return factorial(n + 1)
-    type === :B && return 2^n  * factorial(n)
-    type === :C && return 2^n  * factorial(n)
-    type === :D && return 2^(n-1) * factorial(n)
+    type === :A && return Int(factorial(big(n + 1)))
+    type === :B && return Int(big(2)^n * factorial(big(n)))
+    type === :C && return Int(big(2)^n * factorial(big(n)))
+    type === :D && return Int(big(2)^(n - 1) * factorial(big(n)))
     type === :E && n == 6 && return 51840
     type === :E && n == 7 && return 2903040
     type === :E && n == 8 && return 696729600
@@ -203,23 +203,33 @@ function _acyclic_representative(q::Quiver; max_quivers::Int = 30_000)
     _is_acyclic(q) && return q            # fast path: already acyclic
     seen  = Set{Matrix{Int}}()
     queue = Quiver[q]
+    head  = 1
     # Key on the mutable sub-block only: the mutable block mutates independently
     # of frozen vertices, so this correctly identifies distinct mutable states
     # while avoiding exponential growth from frozen-vertex interaction terms.
     _mut_key(qi) = qi.B[1:qi.n_mutable, 1:qi.n_mutable]
     push!(seen, _mut_key(q))
-    while !isempty(queue)
-        qi = popfirst!(queue)
+    overflowed = false
+    while head <= length(queue)
+        qi = queue[head]
+        head += 1
         for k in 1:qi.n_mutable
-            qk = mutate(qi, k)
-            _mut_key(qk) ∈ seen && continue
+            qk = try
+                mutate(qi, k)
+            catch e
+                e isa OverflowError || rethrow()
+                overflowed = true
+                continue
+            end
+            key = _mut_key(qk)
+            key ∈ seen && continue
             length(seen) >= max_quivers && return missing
-            push!(seen, _mut_key(qk))
+            push!(seen, key)
             _is_acyclic(qk) && return qk
             push!(queue, qk)
         end
     end
-    return nothing                        # class exhausted, no acyclic rep
+    return overflowed ? missing : nothing
 end
 
 # Shared handling of an inconclusive acyclic-representative search.
@@ -229,20 +239,14 @@ function _warn_budget(fn::AbstractString)
           "false negative for deep non-acyclic quivers"
 end
 
-# ─── Exact integer determinant (cofactor expansion, n ≤ 8 in practice) ──────
+# ─── Exact integer determinant (O(n³) via AbstractAlgebra over ZZ) ───────────
 
 function _det_int(M::Matrix{Int})
     n = size(M, 1)
-    n == 0 && return 1
-    n == 1 && return M[1, 1]
-    n == 2 && return M[1,1]*M[2,2] - M[1,2]*M[2,1]
-    d = 0
-    for j in 1:n
-        M[1, j] == 0 && continue
-        cols = [c for c in 1:n if c != j]
-        d += (-1)^(j + 1) * M[1, j] * _det_int(M[2:end, cols])
-    end
-    return d
+    n == 0 && return big(1)
+    n == 1 && return big(M[1, 1])
+    n == 2 && return big(M[1, 1]) * big(M[2, 2]) - big(M[1, 2]) * big(M[2, 1])
+    return BigInt(det(matrix(ZZ, M)))
 end
 
 # ─── Finite / affine type detection ──────────────────────────────────────────
@@ -294,17 +298,44 @@ Searches the mutation class for an acyclic representative (up to 30 000 quivers)
 
 Note: affine type differs from finite type; the Markov quiver is neither.
 """
-function is_affine_type(q::Quiver)
-    n = q.n_mutable
-    n == 0 && return false
-    rep = _acyclic_representative(q)
-    rep === missing && (_warn_budget("is_affine_type"); return false)
-    rep === nothing && return false
-    S = _symmetrized_cartan(rep)
+function _is_pd_matrix(S::Matrix{Int})
+    n = size(S, 1)
+    for k in 1:n
+        _det_int(S[1:k, 1:k]) > 0 || return false
+    end
+    return true
+end
+
+function _is_connected_affine_matrix(S::Matrix{Int})
+    n = size(S, 1)
+    n >= 2 || return false
     for k in 1:n-1
         _det_int(S[1:k, 1:k]) > 0 || return false
     end
     return _det_int(S) == 0
+end
+
+function is_affine_type(q::Quiver)
+    n = q.n_mutable
+    n == 0 && return false
+    comps = _undirected_components(q.B, n)
+    n_affine = 0
+    for c in comps
+        qc = Quiver(q.B[c, c], length(c), q.d[c])
+        rep = _acyclic_representative(qc)
+        rep === missing && (_warn_budget("is_affine_type"); return false)
+        rep === nothing && return false
+        S = _symmetrized_cartan(rep)
+        if _is_pd_matrix(S)
+            continue
+        elseif _is_connected_affine_matrix(S)
+            n_affine += 1
+            n_affine > 1 && return false
+        else
+            return false
+        end
+    end
+    return n_affine == 1
 end
 
 # ─── Type recognition ─────────────────────────────────────────────────────────
@@ -423,7 +454,7 @@ function cartan_type(q::Quiver)
     length(comps) == 1 || throw(InvalidArgument(
         "cartan_type is only defined for connected (irreducible) finite types; this " *
         "quiver decomposes into $(length(comps)) components " *
-        "$(sort([_connected_cartan_type(Quiver(rep.B[c, c])) for c in comps])). " *
+        "$(sort([_connected_cartan_type(Quiver(rep.B[c, c], length(c), rep.d[c])) for c in comps])). " *
         "Use cartan_types(q) for the full decomposition."))
     return _connected_cartan_type(rep)
 end

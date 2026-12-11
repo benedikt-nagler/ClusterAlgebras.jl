@@ -147,15 +147,22 @@ function _exceptional_quiver(n::Int)
 end
 
 # Canonical forms of each exceptional class, computed once on demand.
-const _EXCEPTIONAL_CLASS_CACHE = Dict{Int, Union{Set{Matrix{Int}}, Nothing}}()
+# Only complete (non-truncated) enumerations are cached so a small budget
+# call never poisons subsequent larger-budget calls.
+const _EXCEPTIONAL_CLASS_CACHE = Dict{Int, Set{Matrix{Int}}}()
+const _EXCEPTIONAL_CLASS_LOCK  = ReentrantLock()
 
 function _exceptional_class(n::Int, max_quivers::Int)
-    get!(_EXCEPTIONAL_CLASS_CACHE, n) do
+    lock(_EXCEPTIONAL_CLASS_LOCK) do
+        cached = get(_EXCEPTIONAL_CLASS_CACHE, n, nothing)
+        cached !== nothing && return cached
         rep = _exceptional_quiver(n)
         rep === nothing && return nothing
         mc = mutation_class(rep; max_quivers = max_quivers, up_to_isomorphism = true)
         is_truncated(mc) && return nothing
-        return Set(canonical_form(qi).B for qi in mc.quivers)
+        cls = Set(canonical_form(qi).B for qi in mc.quivers)
+        _EXCEPTIONAL_CLASS_CACHE[n] = cls
+        return cls
     end
 end
 
@@ -171,9 +178,10 @@ affine types, the rank-2 classes, and the exceptional mutation-finite classes
 
 `nothing` means *not identified*, which covers three genuinely different
 situations: `q` is mutation-infinite (no type exists), `q` is mutation-finite of
-surface type (a name exists, but block decomposition is not implemented yet), or
-`q` is an affine type that is not simply laced. Use
-[`is_mutation_finite`](@ref) and [`is_affine_type`](@ref) to tell them apart.
+surface type without a Dynkin-style label (testable via [`is_surface_type`](@ref)),
+or `q` is an affine type that is not simply laced. Use
+[`is_mutation_finite`](@ref), [`is_surface_type`](@ref), and [`is_affine_type`](@ref)
+to tell them apart.
 
 Recognizing an exceptional class enumerates its mutation class once, which is
 cached; `max_quivers` bounds that enumeration, and exceeding it gives `nothing`.
@@ -200,7 +208,7 @@ function mutation_type(q::Quiver; max_quivers::Int = 20_000)
     if n == 2
         p, r = abs(qm.B[1, 2]), abs(qm.B[2, 1])
         lo, hi = minmax(p, r)
-        product = p * r
+        product = widen(p) * widen(r)
         product == 1 && return MutationType(:A, 2)
         product == 2 && return MutationType(:B, 2)
         product == 3 && return MutationType(:G, 2)
@@ -209,11 +217,9 @@ function mutation_type(q::Quiver; max_quivers::Int = 20_000)
         return MutationType(:R2, (lo, hi))
     end
 
-    # A skew-symmetric quiver of rank ≥ 3 with an entry beyond 2 is mutation
-    # infinite, which rules out every named class before any search.
-    if _is_skew_symmetric(qm) && maximum(abs, qm.B) > 2
-        return nothing
-    end
+    # A connected quiver of rank ≥ 3 with diagram weight |b_ij b_ji| > 4 is
+    # mutation-infinite, ruling out every named class before any search.
+    _heavy_mutation_witness(qm) && return nothing
 
     rep = _acyclic_representative(qm)
     if rep isa Quiver

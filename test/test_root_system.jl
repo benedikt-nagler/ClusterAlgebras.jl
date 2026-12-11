@@ -228,3 +228,20 @@ end
     @test n_cluster_variables(q_cyc) == 9    # same as A₃
     @test n_clusters(q_cyc)          == 14   # same as A₃
 end
+
+# Warkentin's box quivers are mutation-infinite, and their mutation entries leave Int64
+# within a few steps. Unchecked arithmetic once wrapped into a spurious acyclic
+# representative: `is_finite_type` returned `true` on box(3,2) and `false` on the isomorphic
+# box(2,3). The verdict may be `false` or an `OverflowError`, never `true`, and it may not
+# depend on the labelling.
+@testset "wild quivers: no false positive from wrapped arithmetic" begin
+    box(a, b) = Quiver([0 a 0 -b; -a 0 b 0; 0 -b 0 a; b 0 -a 0])
+    verdict(f, q) = try f(q) catch e; e isa OverflowError ? :overflow : rethrow() end
+    for f in (is_finite_type, is_affine_type)
+        @test verdict(f, box(3, 2)) !== true
+        @test verdict(f, box(3, 2)) == verdict(f, box(2, 3))
+        @test verdict(f, box(2, 2)) !== true
+    end
+    @test !is_mutation_finite(box(3, 2))
+    @test !is_mutation_finite(box(2, 3))
+end
