@@ -66,7 +66,10 @@ is_sign_coherent(sp)           # true
   `extend`, `extend_geometric`, `cmatrix`, `gmatrix`, `f_polynomial`, `y_hat`,
   `separation_formula`, denominator vectors.
 - **Classification.** `is_finite_type`, `is_affine_type`, `cartan_type`, `is_mutation_finite`.
-  Each searches for an acyclic representative, so the answers hold for non-acyclic seeds.
+  Each searches the mutation class for an acyclic representative, so non-acyclic seeds are
+  accepted. The search is bounded: `is_mutation_finite` throws `InvalidArgument` when
+  `max_quivers` is exhausted before an answer is reached, and an exchange-matrix entry that
+  leaves the integer type throws `OverflowError`.
   Cartan companion, root systems, almost-positive roots, `n_clusters`, `f_vector`, `h_vector`.
 - **Mutation type.** `mutation_type` names a mutation-finite quiver by SageMath's
   `(letter, rank, twist)` triple: finite, simply-laced affine, rank 2, and the exceptional
@@ -135,10 +138,12 @@ Part of a family of Julia packages for exact and asymptotic methods:
   algebras from marked surfaces, where an arc flip is a mutation of the seed built here.
 - [QuantumClusterAlgebras.jl](https://github.com/benedikt-nagler/QuantumClusterAlgebras.jl):
   the $q$-deformation.
-- [Resurgence.jl](https://github.com/benedikt-nagler/Resurgence.jl): divergent series,
-  Borel–Padé summation, transseries. Independent of this package.
-- [ExactWKB.jl](https://github.com/benedikt-nagler/ExactWKB.jl): Stokes graphs of a
-  Schrödinger-type ODE, linked to this package by the Iwaki–Nakanishi dictionary.
+- [Resurgence.jl](https://github.com/benedikt-nagler/Resurgence.jl): supplied divergent
+  series, Borel–Padé approximation and numerical Laplace summation. Independent of this
+  package.
+- [ExactWKB.jl](https://github.com/benedikt-nagler/ExactWKB.jl): finite WKB expansions,
+  periods and Stokes trajectories of a Schrödinger-type ODE. It uses this package to compare
+  a Voros-symbol jump with a y-mutation on a supplied pairing matrix.
 
 ## License
 

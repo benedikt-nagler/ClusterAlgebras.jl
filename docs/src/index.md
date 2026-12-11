@@ -106,7 +106,8 @@ This package is self-contained. It is also the discrete foundation of a family o
 packages for exact and asymptotic methods, in which a combinatorial structure computed
 exactly here controls a continuous object that is only defined asymptotically.
 [Resurgence.jl](https://github.com/benedikt-nagler/Resurgence.jl) is the continuous side
-(divergent series, Borel–Padé summation, transseries) and is independent of this package.
-[ExactWKB.jl](https://github.com/benedikt-nagler/ExactWKB.jl) is the bridge: Stokes graphs of
-a Schrödinger-type ODE, connected here by the Iwaki–Nakanishi dictionary, in which
-Voros-symbol jumps are y-mutations and BPS spectra are maximal green sequences.
+(supplied divergent series, Borel–Padé approximation, numerical Laplace summation) and is
+independent of this package.
+[ExactWKB.jl](https://github.com/benedikt-nagler/ExactWKB.jl) computes finite WKB expansions,
+periods and Stokes trajectories of a Schrödinger-type ODE, and uses this package to compare a
+Voros-symbol jump with a y-mutation on a supplied pairing matrix.
