@@ -1,5 +1,11 @@
-# Machine-integer storage is retained. Widen intermediates before abs, products
-# and negation; an unrepresentable result raises rather than wrapping.
+# Machine-integer storage is retained. Fixed-width intermediates use register
+# arithmetic (Int128 for <=64-bit types; range-guarded Int128 with BigInt
+# fallback only on overflow for Int128) so an unrepresentable result raises
+# OverflowError rather than silently wrapping, without heap allocations on the
+# fast path.
+const _INT128_SAFE_FACTOR = Int128(1) << 62
+const _INT128_SAFE_SUM    = Int128(1) << 125
+
 function _mutation_entry(::Type{T}, x) where {T<:Integer}
     try
         T(x)
@@ -9,21 +15,77 @@ function _mutation_entry(::Type{T}, x) where {T<:Integer}
     end
 end
 
-function _mutate_matrix(B::Matrix{T}, k::Int) where {T <: Integer}
-    n = size(B,1)
-    out = copy(B)
-    W = widen(T)
-    for i in 1:n, j in 1:n
-        if i == k || j == k
-            out[i,j] = _mutation_entry(T,-W(B[i,j]))
-        else
-            a,b = W(B[i,k]),W(B[k,j])
-            correction = a > 0 && b > 0 ? a*b : a < 0 && b < 0 ? -a*b : zero(W)
-            out[i,j] = _mutation_entry(T,W(B[i,j])+correction)
+@inline function _checked_neg_entry(x::T) where {T<:Integer}
+    T === BigInt && return -x
+    return Base.checked_neg(x)
+end
+
+@inline function _checked_add_prod(x::T, a::T, b::T) where {T<:Integer}
+    if T === BigInt
+        return x + a * b
+    elseif T === Int128
+        if abs(a) <= _INT128_SAFE_FACTOR && abs(b) <= _INT128_SAFE_FACTOR &&
+           abs(x) <= _INT128_SAFE_SUM
+            return x + a * b
+        end
+        return _mutation_entry(Int128, BigInt(x) + BigInt(a) * BigInt(b))
+    else
+        W = widen(T)
+        return _mutation_entry(T, W(x) + W(a) * W(b))
+    end
+end
+
+@inline function _checked_sub_prod(x::T, a::T, b::T) where {T<:Integer}
+    if T === BigInt
+        return x - a * b
+    elseif T === Int128
+        if abs(a) <= _INT128_SAFE_FACTOR && abs(b) <= _INT128_SAFE_FACTOR &&
+           abs(x) <= _INT128_SAFE_SUM
+            return x - a * b
+        end
+        return _mutation_entry(Int128, BigInt(x) - BigInt(a) * BigInt(b))
+    else
+        W = widen(T)
+        return _mutation_entry(T, W(x) - W(a) * W(b))
+    end
+end
+
+function mutate_matrix!(out::Matrix{T}, B::Matrix{T}, k::Int;
+                        n_mutable::Int = size(B, 1)) where {T <: Integer}
+    n = size(B, 1)
+    size(B, 2) == n || throw(InvalidArgument("exchange matrix must be square, got $(size(B))"))
+    size(out) == (n, n) || throw(InvalidArgument("output matrix size $(size(out)) must match $((n, n))"))
+    1 <= k <= n_mutable <= n || throw(InvalidVertex(k, n_mutable))
+    for j in 1:n
+        bkj = B[k, j]
+        frozen_j = j > n_mutable
+        for i in 1:n
+            if frozen_j && i > n_mutable
+                out[i, j] = B[i, j]
+            elseif i == k || j == k
+                out[i, j] = _checked_neg_entry(B[i, j])
+            else
+                bik = B[i, k]
+                if bik > 0 && bkj > 0
+                    out[i, j] = _checked_add_prod(B[i, j], bik, bkj)
+                elseif bik < 0 && bkj < 0
+                    out[i, j] = _checked_sub_prod(B[i, j], bik, bkj)
+                else
+                    out[i, j] = B[i, j]
+                end
+            end
         end
     end
-    out
+    return out
 end
+
+function _mutate_matrix(B::Matrix{T}, k::Int, n_mutable::Int = size(B, 1)) where {T <: Integer}
+    out = Matrix{T}(undef, size(B))
+    return mutate_matrix!(out, B, k; n_mutable = n_mutable)
+end
+
+mutate_matrix(B::Matrix{T}, k::Int; n_mutable::Int = size(B, 1)) where {T <: Integer} =
+    _mutate_matrix(B, k, n_mutable)
 
 """
     mutate(x, k::Int)
@@ -44,7 +106,7 @@ function mutate(q::Quiver, k::Int)
     n_total = q.n_mutable + q.n_frozen
     (1 <= k <= n_total) || throw(InvalidVertex(k, n_total))
     k <= q.n_mutable    || throw(FrozenVertexMutation(k, q.n_mutable))
-    return Quiver(_mutate_matrix(q.B, k), q.n_mutable, q.d, q.labels)
+    return _quiver_unchecked(_mutate_matrix(q.B, k, q.n_mutable), q.n_mutable, copy(q.d), copy(q.labels))
 end
 
 # The two monomials of the exchange relation at vertex k,
@@ -81,7 +143,8 @@ function _mutate_cluster(s::Seed, k::Int)
 
     B    = s.quiver.B
 
-    q_new = Quiver(_mutate_matrix(B, k), s.quiver.n_mutable, s.quiver.d, s.quiver.labels)
+    q_new = _quiver_unchecked(_mutate_matrix(B, k, s.quiver.n_mutable),
+                              s.quiver.n_mutable, copy(s.quiver.d), copy(s.quiver.labels))
 
     pos, neg = _exchange_monomials(s, k)
 
@@ -98,17 +161,18 @@ function mutate(s::Seed{TrivialCoefficients}, k::Int)
 end
 
 # Mutation sequence - works for any Seed kind (delegates to the single-Int method)
-mutate(x::Union{Quiver, Seed}, ks::AbstractVector{Int}) = foldl(mutate, ks; init=x)
+mutate(x::Union{Quiver, Seed}, ks::AbstractVector{<:Integer}) =
+    foldl((acc, k) -> mutate(acc, Int(k)), ks; init = x)
 
 # Label-based mutation - works for any Seed kind
-function mutate(q::Quiver, label::String)
+function mutate(q::Quiver, label::AbstractString)
     k = findfirst(==(label), q.labels)
     k === nothing && throw(InvalidArgument(
         "no vertex with label \"$label\"; valid labels: $(q.labels)"))
     return mutate(q, k)
 end
 
-function mutate(s::Seed, label::String)
+function mutate(s::Seed, label::AbstractString)
     k = findfirst(==(label), s.quiver.labels)
     k === nothing && throw(InvalidArgument(
         "no vertex with label \"$label\"; valid labels: $(s.quiver.labels)"))

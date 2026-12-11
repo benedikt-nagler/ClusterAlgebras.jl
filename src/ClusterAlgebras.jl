@@ -67,7 +67,9 @@ include("explorer.jl")
 
 export Quiver, Seed, mutate, to_dot
 export ClusterAlgebraError, NotSkewSymmetrizable, FrozenVertexMutation, InvalidVertex, InvalidArgument
-export nvertices, labels, is_frozen
+export nvertices, n_mutable, n_frozen, exchange_matrix, symmetrizers, labels, is_frozen
+export quiver, cluster, mutation_path
+export mutate_matrix, mutate_matrix!, mutate_cmatrix, mutate_cmatrix!, mutate_gmatrix, mutate_gmatrix!
 export cartan_companion, RootSystem, almost_positive_roots
 export is_finite_type, is_affine_type, cartan_type, cartan_types
 export MutationType, mutation_type, mutation_types
@@ -104,7 +106,7 @@ export canonical_form, canonical_permutation, permute_vertices
 # `is_isomorphic` is AbstractAlgebra's generic function, extended to Quiver in
 # canonical_form.jl; re-exporting the same binding keeps `using ClusterAlgebras,
 # AbstractAlgebra` free of an ambiguity.
-export is_isomorphic
+export is_isomorphic, is_valid
 export random_quiver, random_mutate
 export to_dig6, from_dig6, to_qmu, from_qmu, write_qmu, read_qmu
 
@@ -118,6 +120,8 @@ function mutation_explorer end
 
 plot_quiver(::Any; kwargs...) =
     throw(ArgumentError("plot_quiver requires GraphMakie: run `using GraphMakie` (and a Makie backend)."))
+plot_quiver!(::Any, ::Any; kwargs...) =
+    throw(ArgumentError("plot_quiver! requires GraphMakie: run `using GraphMakie` (and a Makie backend)."))
 plot_exchange_graph(::Any; kwargs...) =
     throw(ArgumentError("plot_exchange_graph requires GraphMakie: run `using Graphs, GraphMakie` (and a Makie backend)."))
 plot_frieze(::Any; kwargs...) =
@@ -138,9 +142,14 @@ export plot_g_vector_fan, mutation_explorer
     @compile_workload begin
         q = Quiver(B)
         s = Seed(q)
+        sp = extend(s)
         mutate(q, 1)
         mutate(s, 1)
         mutate(s, [1, 2])
+        mutate(sp, 1)
+        mutation_class(q)
+        cartan_type(q)
+        canonical_form(q)
     end
 end
 

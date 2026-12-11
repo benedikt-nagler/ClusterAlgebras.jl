@@ -22,14 +22,18 @@ function Quiver(edges::AbstractVector{T}) where {T <: Tuple}
     isempty(edges) && throw(InvalidArgument("edge list must be non-empty"))
     n = 0
     for e in edges
-        length(e) >= 2 || throw(InvalidArgument(
+        2 <= length(e) <= 3 || throw(InvalidArgument(
             "each edge must be a 2- or 3-tuple (src, dst[, weight]), got $e"))
-        n = max(n, e[1], e[2])
+        i, j = Int(e[1]), Int(e[2])
+        (i >= 1 && j >= 1) || throw(InvalidArgument(
+            "edge vertices must be positive integers, got ($i, $j)"))
+        i != j || throw(InvalidArgument("self-loop ($i, $i) is not allowed in a quiver"))
+        n = max(n, i, j)
     end
     B = zeros(Int, n, n)
     for e in edges
         i, j = Int(e[1]), Int(e[2])
-        w = length(e) >= 3 ? Int(e[3]) : 1
+        w = length(e) == 3 ? Int(e[3]) : 1
         B[i, j] += w
         B[j, i] -= w
     end
@@ -115,6 +119,8 @@ end
 
 Quiver(type::Symbol, k::Int, n::Int) = Quiver(Val(type), k, n)
 Quiver(::Val{:Grassmannian}, k::Int, n::Int) = _grassmannian_quiver(k, n)
+Quiver(::Val{T}, k::Int, n::Int) where {T} =
+    throw(InvalidArgument("unknown 3-argument quiver family :$T; expected :Grassmannian"))
 
 # ─── String constructor ───────────────────────────────────────────────────────
 

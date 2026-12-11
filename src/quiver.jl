@@ -32,12 +32,18 @@ struct Quiver
             throw(InvalidArgument("labels must have length $n_total, got $(length(labels))"))
         all(>(0), d) ||
             throw(InvalidArgument("symmetrizers must be positive integers"))
-        for i in 1:n_mutable, j in 1:n_mutable
-            lhs = d[i] * B[i, j]
-            rhs = -d[j] * B[j, i]
+        for j in 1:n_mutable, i in 1:n_mutable
+            lhs = Int128(d[i]) * Int128(B[i, j])
+            rhs = -Int128(d[j]) * Int128(B[j, i])
             lhs == rhs || throw(NotSkewSymmetrizable(i, j, lhs, rhs))
         end
         new(copy(B), n_mutable, n_total - n_mutable, copy(d), copy(labels))
+    end
+
+    # Trusted internal constructor for already-validated, freshly allocated arrays.
+    global function _quiver_unchecked(B::Matrix{Int}, n_mutable::Int,
+                                      d::Vector{Int}, labels::Vector{String})
+        new(B, n_mutable, size(B, 1) - n_mutable, d, labels)
     end
 end
 
@@ -59,8 +65,12 @@ Base.:(==)(a::Quiver, b::Quiver) =
 Base.hash(q::Quiver, h::UInt) =
     hash(q.labels, hash(q.d, hash(q.B, hash(q.n_mutable, hash(:Quiver, h)))))
 
-nvertices(q::Quiver) = q.n_mutable + q.n_frozen
-labels(q::Quiver)    = q.labels
+nvertices(q::Quiver)       = q.n_mutable + q.n_frozen
+n_mutable(q::Quiver)       = q.n_mutable
+n_frozen(q::Quiver)        = q.n_frozen
+exchange_matrix(q::Quiver) = copy(q.B)
+symmetrizers(q::Quiver)    = copy(q.d)
+labels(q::Quiver)          = copy(q.labels)
 
 function is_frozen(q::Quiver, k::Int)
     n_total = q.n_mutable + q.n_frozen

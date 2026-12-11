@@ -12,7 +12,7 @@
     @test string(numerator(s2.cluster[2])) == "b"
 
     # Wrong number of names
-    @test_throws ErrorException Seed(q, ["a"])
+    @test_throws InvalidArgument Seed(q, ["a"])
 
     # Seed with frozen vertex
     B3 = [0 1 0; -1 0 0; 0 0 0]

@@ -269,24 +269,26 @@ end
 
 # ─── Frozen vertices: g-vectors error loudly, c/y-dynamics still work ────────
 
-@testset "frozen vertices - gmatrix/separation error, c- and y-data available" begin
-    # Minimal repro from the review: 1 mutable + 1 frozen, B = [0 1; -1 0].
-    # x₁' = (1 + x₂)/x₁ contains the frozen variable, so x₁'/F₁(ŷ) is not a
-    # Laurent monomial and no g-vector is defined.
+@testset "frozen vertices - integer gmatrix works, separation errors, c- and y-data available" begin
+    # 1 mutable + 1 frozen, B = [0 1; -1 0].
+    # Principal gmatrix is tracked directly via NZ12 tropical duality (G^T D C = D),
+    # while separation_formula still requires n_frozen == 0.
     q  = Quiver([0 1; -1 0], 1)
     es = extend(Seed(q))
 
     @test cvectors(es) == [[1]]
-    @test_throws ClusterAlgebraError gmatrix(es)
+    @test gmatrix(es) == [1;;]
+    @test transpose(gmatrix(es)) * cmatrix(es) == [1;;]
     @test_throws ClusterAlgebraError separation_formula(es, 1)
 
     es1 = mutate(es, 1)
     @test cvectors(es1) == [[-1]]
+    @test gmatrix(es1) == [-1;;]
+    @test transpose(gmatrix(es1)) * cmatrix(es1) == [1;;]
     ys = y_variables(es1; semifield=:rational)
     @test length(ys) == 1
     y1 = gens(base_ring(es1.coeffs.yring))[1]
     @test ys[1] == inv(es1.coeffs.yring(y1))
-    @test_throws ClusterAlgebraError gmatrix(es1)
 end
 
 # ─── Sign coherence over B₂ and D₄ ──────────────────────────────────────────

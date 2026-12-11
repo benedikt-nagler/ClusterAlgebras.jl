@@ -42,7 +42,11 @@ end
 
 Return `true` if `s` is a Plücker label of the form `"p_{...}"`.
 """
-is_plucker_label(s::AbstractString) = startswith(s, "p_{") && endswith(s, "}")
+function is_plucker_label(s::AbstractString)
+    startswith(s, "p_{") && endswith(s, "}") || return false
+    inner = SubString(s, 4, lastindex(s) - 1)
+    return !isempty(inner) && all(c -> '1' <= c <= '9', inner)
+end
 
 """
     plucker_subset(s) → Vector{Int}
@@ -87,6 +91,8 @@ _gr_frozen(a::Int, b::Int, k::Int, n::Int) = a == 0 || b == 0 || a == k || b == 
 # ─── Quiver constructor ───────────────────────────────────────────────────────
 
 function _grassmannian_quiver(k::Int, n::Int)
+    (2 <= k <= n - 2) || throw(InvalidArgument(
+        "grassmannian requires 2 ≤ k ≤ n − 2, got k=$k, n=$n"))
     n <= 9 || throw(InvalidArgument(
         "Grassmannian quivers are limited to n ≤ 9 (single-digit Plücker labels), got n=$n"))
     n_mut = (k - 1) * (n - k - 1)

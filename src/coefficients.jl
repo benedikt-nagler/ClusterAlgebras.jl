@@ -1,34 +1,40 @@
 # ─── PrincipalData ────────────────────────────────────────────────────────────
 
 """
-    PrincipalData{S, P}
+    PrincipalData{Y, S, P}
 
 Payload for `Seed{PrincipalCoefficients}`.  Tracks:
 - `C`: C-matrix, columns are c-vectors (tropical y-variables).
+- `G`: G-matrix, columns are g-vectors, updated incrementally via Nakanishi-Zelevinsky
+  tropical duality (`G' = G F_{k, ε}` using the c-vector sign `ε = sgn(c_k)`).
 - `yring`: the fraction field `Frac(ZZ[y1,…,yn])`.
 - `yvars`: rational y-variables, elements of `yring`.
 - `B0`: the INITIAL mutable exchange matrix (constant along mutation paths).
 - `B_ext`: the CURRENT principal-extended 2n×2n exchange matrix.
 - `fpolys`: the current F-polynomials, elements of `ZZ[y1,…,yn]`.
 
-`B_ext` and `fpolys` are updated incrementally by one recurrence step per
-mutation, so accessors never replay the whole mutation path.
-
-G-vectors (g-matrix) are derived on demand from the cluster variables and
-F-polynomials via the separation formula; they are not stored incrementally
-because the update formula requires sign information that g-vectors (unlike
-c-vectors) do not satisfy sign-coherence for.
+All data (`C`, `G`, `B_ext`, `yvars`, `fpolys`) are updated incrementally by one
+recurrence step per mutation, so accessors are O(1) and never replay the path or
+evaluate symbolic F-polynomials.
 
 Constructed via `extend(s::Seed{TrivialCoefficients})`.
 """
-struct PrincipalData{S, P}
+struct PrincipalData{Y, S, P}
     C      :: Matrix{Int}
-    yring  :: Any          # FracField{<:MPolyRing}
+    G      :: Matrix{Int}
+    yring  :: Y            # FracField{<:MPolyRing}
     yvars  :: Vector{S}    # elements of yring
     B0     :: Matrix{Int}  # initial mutable exchange matrix
     B_ext  :: Matrix{Int}  # current principal-extended matrix (2n × 2n)
     fpolys :: Vector{P}    # current F-polynomials in ZZ[y1,…,yn]
 end
+
+Base.:(==)(a::PrincipalData, b::PrincipalData) =
+    a.C == b.C && a.G == b.G && a.B0 == b.B0 &&
+    a.yvars == b.yvars && a.fpolys == b.fpolys
+
+Base.hash(pd::PrincipalData, h::UInt) =
+    hash(pd.fpolys, hash(pd.yvars, hash(pd.B0, hash(pd.G, hash(pd.C, hash(:PrincipalData, h))))))
 
 # ─── extend ───────────────────────────────────────────────────────────────────
 
@@ -42,6 +48,7 @@ The quiver, cluster, ring and mutation path are retained.
 function extend(s::Seed{TrivialCoefficients})
     n = s.quiver.n_mutable
     C = zeros(Int, n, n); for i in 1:n; C[i,i] = 1; end
+    G = copy(C)
     Ry, ygen = polynomial_ring(ZZ, ["y$i" for i in 1:n])
     yring    = fraction_field(Ry)
     yvars    = yring.(ygen)
@@ -51,8 +58,7 @@ function extend(s::Seed{TrivialCoefficients})
     for k in reverse(s.mutation_path); B0 = _mutate_matrix(B0, k); end
 
     # Principal-coefficient extended matrix at the initial seed, then replay the
-    # path once to obtain the current B_ext and F-polynomials.  From here on,
-    # `mutate` updates both incrementally (one recurrence step per mutation).
+    # path once to obtain the current C, G, B_ext and F-polynomials.
     B_ext = zeros(Int, 2n, 2n)
     B_ext[1:n, 1:n] = B0
     for i in 1:n
@@ -62,20 +68,19 @@ function extend(s::Seed{TrivialCoefficients})
     fpolys = fill(one(Ry), n)
     Bcurrent = copy(B0)
     for k in s.mutation_path
-        C = _mutate_C(C,Bcurrent,k)
-        yvars = _mutate_yvars(yvars,Bcurrent,k)
+        G = _mutate_G(G, C, Bcurrent, k)
+        C = _mutate_C(C, Bcurrent, k)
+        yvars = _mutate_yvars(yvars, Bcurrent, k)
         fpolys = _mutate_fpolys(fpolys, B_ext, ygen, k)
-        B_ext  = _mutate_matrix(B_ext, k)
-        Bcurrent = _mutate_matrix(Bcurrent,k)
+        B_ext  = _mutate_matrix(B_ext, k, n)
+        Bcurrent = _mutate_matrix(Bcurrent, k)
     end
 
-    pd = PrincipalData(C, yring, yvars, B0, B_ext, fpolys)
+    pd = PrincipalData(C, G, yring, yvars, B0, B_ext, fpolys)
     T  = eltype(s.cluster)
     F  = typeof(s.ring)
-    S  = eltype(yvars)
-    P  = eltype(fpolys)
-    return Seed{PrincipalCoefficients, T, F, PrincipalData{S, P}}(
-        s.quiver, s.cluster, s.ring, s.mutation_path, pd)
+    return Seed{PrincipalCoefficients, T, F, typeof(pd)}(
+        s.quiver, s.cluster, s.ring, copy(s.mutation_path), pd)
 end
 
 # ─── Mutation internals ────────────────────────────────────────────────────────
@@ -114,65 +119,74 @@ function _mutate_fpolys(F::Vector{P}, B_ext::Matrix{Int}, ygens, k::Int) where {
     return F′
 end
 
-function _mutate_C(C::Matrix{T}, B::Matrix{T}, k::Int) where {T <: Integer}
-    n  = size(C, 1)
-    εC = _epsilon(C[:, k])
-    C′ = copy(C)
-    W = widen(T)
+function mutate_cmatrix!(out::Matrix{T}, C::Matrix{T}, B::Matrix{T}, k::Int) where {T <: Integer}
+    n = size(C, 1)
+    size(C, 2) == n || throw(InvalidArgument("C-matrix must be square, got $(size(C))"))
+    size(out) == (n, n) || throw(InvalidArgument("output matrix size $(size(out)) must match $((n, n))"))
+    1 <= k <= n || throw(InvalidVertex(k, n))
+    εC = _epsilon(@view C[:, k])
     for i in 1:n
-        C′[i,k] = _mutation_entry(T,-W(C[i,k]))
+        out[i, k] = _checked_neg_entry(C[i, k])
     end
     for j in 1:n
         j == k && continue
-        bump = max(W(εC)*W(B[k,j]),zero(W))
-        for i in 1:n
-            C′[i,j] = _mutation_entry(T,W(C[i,j])+bump*W(C[i,k]))
+        bkj = B[k, j]
+        bump = εC > 0 ? (bkj > 0 ? bkj : zero(T)) : (bkj < 0 ? _checked_neg_entry(bkj) : zero(T))
+        if iszero(bump)
+            for i in 1:n
+                out[i, j] = C[i, j]
+            end
+        else
+            for i in 1:n
+                out[i, j] = _checked_add_prod(C[i, j], bump, C[i, k])
+            end
         end
     end
-    return C′
+    return out
 end
 
-# ─── G-matrix: on-demand computation from cluster + F-polynomials ─────────────
-#
-# g-vectors are defined via the separation formula:
-#   x_k = x^{g_k} * F_k(ŷ₁,…,ŷₙ)
-# where ŷ_j = ∏_i xᵢ^{B₀[i,j]} (column j of the INITIAL exchange matrix).
-# g-vectors are NOT required to be sign-coherent, so they cannot be tracked
-# incrementally by an εG-based formula.  We derive them exactly by solving
-# for x^{g_k} = x_k / F_k(ŷ)|_{y=1}, which is always a Laurent monomial.
+function _mutate_C(C::Matrix{T}, B::Matrix{T}, k::Int) where {T <: Integer}
+    out = Matrix{T}(undef, size(C))
+    return mutate_cmatrix!(out, C, B, k)
+end
 
-function _gmatrix_and_B0(s::Seed{PrincipalCoefficients})
-    # With frozen vertices, _mutate_cluster includes frozen variables in the
-    # exchange relations, so x_k / F_k(ŷ) built from the mutable block alone is
-    # NOT a Laurent monomial - silently taking its first exponent vector would
-    # produce garbage g-vectors.  Error loudly until a coefficient-aware
-    # separation formula is implemented.  (C-matrix and y-variables remain
-    # well-defined and available for such seeds.)
-    s.quiver.n_frozen == 0 || throw(InvalidArgument(
-        "g-vectors and the separation formula are not implemented for seeds " *
-        "with frozen vertices (n_frozen = $(s.quiver.n_frozen)); " *
-        "c-vectors and y-variables remain available"))
-    n     = s.quiver.n_mutable
-    n_tot = n + s.quiver.n_frozen
-    Fps   = s.coeffs.fpolys
-    B0    = s.coeffs.B0
+mutate_cmatrix(C::Matrix{T}, B::Matrix{T}, k::Int) where {T <: Integer} =
+    _mutate_C(C, B, k)
 
-    Fx    = s.ring
-    xvars = Fx.(gens(base_ring(Fx)))
-    yhat  = [prod(xvars[i]^B0[i, j] for i in 1:n; init = one(Fx)) for j in 1:n]
-
-    G = zeros(Int, n, n)
-    for k in 1:n
-        Fk_x = evaluate(Fps[k], yhat)
-        gmon = s.cluster[k] * inv(Fk_x)
-        num  = numerator(gmon)
-        den  = denominator(gmon)
-        ev_n = isone(num) ? zeros(Int, n_tot) : collect(exponent_vectors(num))[1]
-        ev_d = isone(den) ? zeros(Int, n_tot) : collect(exponent_vectors(den))[1]
-        G[:, k] = (ev_n - ev_d)[1:n]
+# Incremental G-matrix mutation (Nakanishi-Zelevinsky 2012, Prop. 4.2(5) & Thm. 1.2):
+#   g'_j = g_j  (j != k),
+#   g'_k = -g_k + sum_{j != k} [-ε B[j, k]]_+ g_j
+# where ε = sgn(c_k) is the sign of the k-th c-vector. Preserves G^T D C = D for
+# every skew-symmetrizable quiver.
+function mutate_gmatrix!(out::Matrix{T}, G::Matrix{T}, C::Matrix{T}, B::Matrix{T}, k::Int) where {T <: Integer}
+    n = size(G, 1)
+    size(G, 2) == n || throw(InvalidArgument("G-matrix must be square, got $(size(G))"))
+    size(out) == (n, n) || throw(InvalidArgument("output matrix size $(size(out)) must match $((n, n))"))
+    1 <= k <= n || throw(InvalidVertex(k, n))
+    εC = _epsilon(@view C[:, k])
+    copyto!(out, G)
+    for i in 1:n
+        out[i, k] = _checked_neg_entry(G[i, k])
     end
-    return G, B0
+    for j in 1:n
+        j == k && continue
+        bjk = B[j, k]
+        w = εC > 0 ? (bjk < 0 ? _checked_neg_entry(bjk) : zero(T)) : (bjk > 0 ? bjk : zero(T))
+        iszero(w) && continue
+        for i in 1:n
+            out[i, k] = _checked_add_prod(out[i, k], w, G[i, j])
+        end
+    end
+    return out
 end
+
+function _mutate_G(G::Matrix{T}, C::Matrix{T}, B::Matrix{T}, k::Int) where {T <: Integer}
+    out = Matrix{T}(undef, size(G))
+    return mutate_gmatrix!(out, G, C, B, k)
+end
+
+mutate_gmatrix(G::Matrix{T}, C::Matrix{T}, B::Matrix{T}, k::Int) where {T <: Integer} =
+    _mutate_G(G, C, B, k)
 
 """
     _mutate_yvars(yvars, B, k) → new yvars
@@ -223,39 +237,52 @@ G-matrix (g-vectors), and rational y-variables simultaneously.
 function mutate(s::Seed{PrincipalCoefficients}, k::Int)
     q_new, cluster_new, path_new = _mutate_cluster(s, k)
     pd     = s.coeffs
+    n      = s.quiver.n_mutable
+    G′     = _mutate_G(pd.G, pd.C, s.quiver.B, k)
     C′     = _mutate_C(pd.C, s.quiver.B, k)
     ynew   = _mutate_yvars(pd.yvars, s.quiver.B, k)
     ygens  = gens(parent(pd.fpolys[1]))
     fpolys′ = _mutate_fpolys(pd.fpolys, pd.B_ext, ygens, k)
-    B_ext′  = _mutate_matrix(pd.B_ext, k)
-    pd_new = PrincipalData(C′, pd.yring, ynew, pd.B0, B_ext′, fpolys′)
+    B_ext′  = _mutate_matrix(pd.B_ext, k, n)
+    pd_new = PrincipalData(C′, G′, pd.yring, ynew, pd.B0, B_ext′, fpolys′)
     T  = eltype(s.cluster)
     F  = typeof(s.ring)
-    S  = eltype(ynew)
-    P  = eltype(fpolys′)
-    return Seed{PrincipalCoefficients, T, F, PrincipalData{S, P}}(
+    return Seed{PrincipalCoefficients, T, F, typeof(pd_new)}(
         q_new, cluster_new, s.ring, path_new, pd_new)
 end
 
 # ─── Accessors ────────────────────────────────────────────────────────────────
 
-"""Return the C-matrix (columns are c-vectors)."""
-cmatrix(s::Seed{PrincipalCoefficients})  = s.coeffs.C
+function _check_mutable_vertex(s::Seed, k::Int)
+    n_tot = nvertices(s.quiver)
+    1 <= k <= n_tot || throw(InvalidVertex(k, n_tot))
+    k <= s.quiver.n_mutable || throw(FrozenVertexMutation(k, s.quiver.n_mutable))
+    return nothing
+end
 
-"""Return the G-matrix (columns are g-vectors), computed on demand."""
-gmatrix(s::Seed{PrincipalCoefficients})  = _gmatrix_and_B0(s)[1]
+"""Return the C-matrix (columns are c-vectors)."""
+cmatrix(s::Seed{PrincipalCoefficients})  = copy(s.coeffs.C)
+
+"""Return the G-matrix (columns are g-vectors)."""
+gmatrix(s::Seed{PrincipalCoefficients})  = copy(s.coeffs.G)
 
 """Return the c-vectors as a `Vector` of integer column vectors."""
 cvectors(s::Seed{PrincipalCoefficients}) = [s.coeffs.C[:, k] for k in 1:size(s.coeffs.C, 2)]
 
 """Return the g-vectors as a `Vector` of integer column vectors."""
-gvectors(s::Seed{PrincipalCoefficients}) = [gmatrix(s)[:, k] for k in 1:s.quiver.n_mutable]
+gvectors(s::Seed{PrincipalCoefficients}) = [s.coeffs.G[:, k] for k in 1:size(s.coeffs.G, 2)]
 
 """Return the k-th c-vector (column k of the C-matrix)."""
-c_vector(s::Seed{PrincipalCoefficients}, k::Int) = s.coeffs.C[:, k]
+function c_vector(s::Seed{PrincipalCoefficients}, k::Int)
+    _check_mutable_vertex(s, k)
+    return s.coeffs.C[:, k]
+end
 
-"""Return the k-th g-vector (column k of the G-matrix), computed on demand."""
-g_vector(s::Seed{PrincipalCoefficients}, k::Int) = _gmatrix_and_B0(s)[1][:, k]
+"""Return the k-th g-vector (column k of the G-matrix)."""
+function g_vector(s::Seed{PrincipalCoefficients}, k::Int)
+    _check_mutable_vertex(s, k)
+    return s.coeffs.G[:, k]
+end
 
 """
     is_sign_coherent(s::Seed{PrincipalCoefficients}) → Bool
@@ -303,14 +330,17 @@ step per mutation, see `_mutate_fpolys`), so this accessor is O(1).
 
 See `fpolynomials(::Seed{TrivialCoefficients})` for algorithm documentation.
 """
-fpolynomials(s::Seed{PrincipalCoefficients}) = s.coeffs.fpolys
+fpolynomials(s::Seed{PrincipalCoefficients}) = copy(s.coeffs.fpolys)
 
 """
     f_polynomial(s::Seed{PrincipalCoefficients}, k::Int) → MPolyRingElem
 
 Return the k-th F-polynomial of `s`.
 """
-f_polynomial(s::Seed{PrincipalCoefficients}, k::Int) = fpolynomials(s)[k]
+function f_polynomial(s::Seed{PrincipalCoefficients}, k::Int)
+    _check_mutable_vertex(s, k)
+    return s.coeffs.fpolys[k]
+end
 
 # ─── Separation formula ───────────────────────────────────────────────────────
 
@@ -327,14 +357,18 @@ gᵢ is the FZ g-vector of x_k, equal to column k of the G-matrix G[:,k], and
 F_k|_trop = 1 (for principal coefficients).
 """
 function separation_formula(s::Seed{PrincipalCoefficients}, k::Int)
+    s.quiver.n_frozen == 0 || throw(InvalidArgument(
+        "separation_formula is not implemented for seeds with frozen vertices " *
+        "(n_frozen = $(s.quiver.n_frozen))"))
+    _check_mutable_vertex(s, k)
     n      = s.quiver.n_mutable
     n_tot  = n + s.quiver.n_frozen
-    G, B0  = _gmatrix_and_B0(s)
-    gvec   = G[:, k]
-    Fk     = fpolynomials(s)[k]
+    G, B0  = s.coeffs.G, s.coeffs.B0
+    gvec   = @view G[:, k]
+    Fk     = s.coeffs.fpolys[k]
 
-    # Build an xy-ring for the full expression.
-    x_names = ["x_$i" for i in 1:n_tot]
+    # Build an xy-ring matching the seed's x-variable names.
+    x_names = string.(symbols(base_ring(s.ring)))
     y_names = ["y$i" for i in 1:n]
     all_names = vcat(x_names, y_names)
     Rxy, xy_gens = polynomial_ring(ZZ, all_names)
@@ -380,23 +414,23 @@ end
 
 Return the k-th cluster variable via the separation formula specialized to
 trivial coefficients (y → 1, i.e. ŷⱼ = ∏ᵢ xᵢ^{B₀[i,j]}), as an element of
-`Frac(ZZ[x₁,…,xₙ])`.  This ring is the SAME as `Seed(q).ring`, so the result
-can be `==`-compared (as strings) to `mutate(Seed(q), path)[k]`.
+`s.ring`, so the result can be compared directly to `s[k]`.
 
 The FZ g-vector equals column k of the G-matrix (see `separation_formula`).
 """
 function separation_formula_trivial(s::Seed{PrincipalCoefficients}, k::Int)
+    s.quiver.n_frozen == 0 || throw(InvalidArgument(
+        "separation_formula_trivial is not implemented for seeds with frozen vertices " *
+        "(n_frozen = $(s.quiver.n_frozen))"))
+    _check_mutable_vertex(s, k)
     n     = s.quiver.n_mutable
-    n_tot = n + s.quiver.n_frozen
-    G, B0 = _gmatrix_and_B0(s)
-    gvec  = G[:, k]
-    Fk    = fpolynomials(s)[k]
+    G, B0 = s.coeffs.G, s.coeffs.B0
+    gvec  = @view G[:, k]
+    Fk    = s.coeffs.fpolys[k]
 
-    # Build the x-ring (same variable names as the initial trivial seed).
-    x_names = ["x_$i" for i in 1:n_tot]
-    Rx, x_gens = polynomial_ring(ZZ, x_names)
-    Fx = fraction_field(Rx)
-    xvars = Fx.(x_gens)
+    # Reuse the seed's own x-ring so the result compares directly to s[k].
+    Fx = s.ring
+    xvars = Fx.(gens(base_ring(Fx)))
 
     # ŷ_j = ∏ᵢ xᵢ^{B₀[i,j]}   (y → 1 specialization; column j of B₀)
     yhat = Vector{eltype(xvars)}(undef, n)
@@ -448,20 +482,20 @@ function Base.show(io::IO, ::MIME"text/plain", s::Seed{PrincipalCoefficients})
     end
     isempty(s.mutation_path) || println(io, "Mutation path: $(s.mutation_path)")
     n = size(s.coeffs.C, 2)
+    cw = maximum(length(string(x)) for x in s.coeffs.C; init = 1) + 2
     println(io, "C-matrix (c-vectors as columns):")
     for i in 1:n
         print(io, " ")
-        for j in 1:n; print(io, lpad(s.coeffs.C[i, j], 4)); end
+        for j in 1:n; print(io, lpad(s.coeffs.C[i, j], cw)); end
         println(io)
     end
-    if s.quiver.n_frozen == 0
-        G = _gmatrix_and_B0(s)[1]
-        println(io, "G-matrix (g-vectors as columns):")
-        for i in 1:n
-            print(io, " ")
-            for j in 1:n; print(io, lpad(G[i, j], 4)); end
-            println(io)
-        end
+    G = s.coeffs.G
+    gw = maximum(length(string(x)) for x in G; init = 1) + 2
+    println(io, "G-matrix (g-vectors as columns):")
+    for i in 1:n
+        print(io, " ")
+        for j in 1:n; print(io, lpad(G[i, j], gw)); end
+        println(io)
     end
 end
 
@@ -498,16 +532,13 @@ function Base.show(io::IO, ::MIME"text/latex", s::Seed{PrincipalCoefficients})
     end
     print(io, " \\end{pmatrix}")
 
-    # G-matrix (only defined for seeds without frozen vertices)
-    if s.quiver.n_frozen == 0
-        G = _gmatrix_and_B0(s)[1]
-        print(io, " \\\\[6pt]\n  G &= \\begin{pmatrix} ")
-        for i in 1:m
-            print(io, join(string.(G[i, :]), " & "))
-            i < m && print(io, " \\\\ ")
-        end
-        print(io, " \\end{pmatrix}")
+    G = s.coeffs.G
+    print(io, " \\\\[6pt]\n  G &= \\begin{pmatrix} ")
+    for i in 1:m
+        print(io, join(string.(G[i, :]), " & "))
+        i < m && print(io, " \\\\ ")
     end
+    print(io, " \\end{pmatrix}")
 
     # optional mutation path
     if !isempty(s.mutation_path)
@@ -662,9 +693,15 @@ end
 cmatrix(s::Seed{ExtendedCoefficients}) =
     s.quiver.B[s.quiver.n_mutable+1:end, 1:s.quiver.n_mutable]
 
+"""Return the k-th coefficient c-vector (column k of [`cmatrix`](@ref))."""
+function c_vector(s::Seed{ExtendedCoefficients}, k::Int)
+    _check_mutable_vertex(s, k)
+    return s.quiver.B[s.quiver.n_mutable+1:end, k]
+end
+
 """Return the coefficient c-vectors (columns of [`cmatrix`](@ref))."""
 cvectors(s::Seed{ExtendedCoefficients}) =
-    [cmatrix(s)[:, j] for j in 1:s.quiver.n_mutable]
+    [s.quiver.B[s.quiver.n_mutable+1:end, j] for j in 1:s.quiver.n_mutable]
 
 function Base.show(io::IO, s::Seed{ExtendedCoefficients})
     n = length(s.cluster)

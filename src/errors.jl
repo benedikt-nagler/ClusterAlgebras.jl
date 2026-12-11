@@ -3,9 +3,12 @@ abstract type ClusterAlgebraError <: Exception end
 struct NotSkewSymmetrizable <: ClusterAlgebraError
     i::Int
     j::Int
-    lhs::Int  # d[i]*B[i,j]
-    rhs::Int  # -d[j]*B[j,i]
+    lhs::Int128  # d[i]*B[i,j]
+    rhs::Int128  # -d[j]*B[j,i]
 end
+
+NotSkewSymmetrizable(i::Int, j::Int, lhs::Integer, rhs::Integer) =
+    NotSkewSymmetrizable(i, j, Int128(lhs), Int128(rhs))
 
 struct FrozenVertexMutation <: ClusterAlgebraError
     k::Int
