@@ -40,9 +40,9 @@ using AbstractAlgebra: gen, base_ring
     # ─── A₃: full wall-crossing invariance ───────────────────────────────────
     @testset "A₃ wall-crossing invariance" begin
         q   = Quiver(:A, 3)
-        # 9 = number of maximal chains of the Tamari lattice T₄ (the oriented
-        # exchange graph of linearly oriented A₃).  The "8" once quoted on the
-        # roadmap was wrong.
+        # Regression pin: 9 is this package's own enumeration. It is expected to equal
+        # the number of maximal chains of the Tamari lattice T₄ (the oriented exchange
+        # graph of linearly oriented A₃), but no published count is recorded here.
         mgs = maximal_green_sequences(extend(Seed(q)))
         @test length(mgs) == 9
         products = [ks_dilog_product(quantum_dilog_word(q, seq);

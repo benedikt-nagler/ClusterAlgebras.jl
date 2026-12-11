@@ -4,6 +4,8 @@ using ClusterAlgebras
 @testset "dig6" begin
 
     @testset "golden strings" begin
+        # Derived by hand from the digraph6 bit layout. No SageMath output is recorded
+        # here, so agreement with Sage rests on the format description alone.
         # A2: one arc 1 -> 2, so the n^2 adjacency bits are 0100 -> 010000 = 16.
         @test to_dig6(Quiver(:A, 2)) == ("&AO", Pair{Tuple{Int, Int}, Tuple{Int, Int}}[])
 

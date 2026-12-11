@@ -125,7 +125,8 @@ end
 @testset "mutation_type: exceptional" begin
 
     @testset "the stored representatives are the classes SageMath reports" begin
-        # Class sizes up to isomorphism, from SageMath's QuiverMutationType.
+        # Class sizes up to isomorphism, noted from SageMath's QuiverMutationType. No Sage
+        # version or session was recorded, so treat them as regression pins until one is.
         # E8^(1,1) (rank 10) is left out of the suite: its class is 5739 quivers
         # and takes ~10s to enumerate, which was checked once by hand.
         for (n, size) in [(6, 5), (7, 2), (8, 49), (9, 506)]

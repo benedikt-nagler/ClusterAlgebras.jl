@@ -134,7 +134,9 @@ end
         # Kronecker at (1,1): 1 + x₁² + x₂², i.e. d(0,0) = d(1,0) = d(0,1) = 1,
         # d(1,1) = 0 (ledger point 1).
         @test greedy_coefficients([1, 1], 2, 2) == BigInt[1 1; 1 0]
-        # (b,c) = (3,3) at (2,2): 1 + 2x₁³ + x₁⁶ + 2x₂³ + x₂⁶ over x₁²x₂².
+        # (b,c) = (3,3) at (2,2): 1 + 2x₁³ + x₁⁶ + 2x₂³ + x₂⁶ over x₁²x₂². Regression
+        # pin with no external source; the independent check is the cluster-variable
+        # oracle above.
         @test greedy_coefficients([2, 2], 3, 3) == BigInt[1 2 1; 2 0 0; 1 0 0]
     end
 
