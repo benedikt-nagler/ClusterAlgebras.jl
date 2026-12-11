@@ -59,28 +59,58 @@ mutation-finite quivers of moderate rank the defaults are sufficient; raise
 Returns a `Vector{Vector{Int}}`; each inner vector lists the mutable vertex
 indices mutated in order.
 """
-function _initial_BC_int128(s::Seed)
+function _initial_BC(::Type{T}, s::Seed) where {T <: Integer}
     n = s.quiver.n_mutable
-    B = Int128.(s.quiver.B[1:n, 1:n])
+    B = T.(s.quiver.B[1:n, 1:n])
     if s isa Seed{PrincipalCoefficients}
-        C = Int128.(cmatrix(s))
+        C = T.(cmatrix(s))
+        return n, B, C
     elseif isempty(s.mutation_path)
-        C = zeros(Int128, n, n)
+        C = zeros(T, n, n)
         for i in 1:n; C[i, i] = 1; end
-    else
-        # Replay the mutation path on integer (B, C) without symbolic overhead.
-        B0 = copy(B)
-        for k in reverse(s.mutation_path); B0 = _mutate_matrix(B0, k); end
-        C = zeros(Int128, n, n)
+        return n, B, C
+    end
+    # Replay the mutation path on integer (B, C) without symbolic overhead.
+    # For T !== BigInt, fall back to BigInt during replay if an intermediate
+    # entry exceeds _MGS_ENTRY_LIMIT, then convert the final C back to T.
+    B0 = copy(B)
+    overflowed = false
+    for k in reverse(s.mutation_path)
+        B0 = _mutate_matrix(B0, k)
+        if T !== BigInt && maximum(abs, B0; init = zero(T)) > _MGS_ENTRY_LIMIT
+            overflowed = true
+            break
+        end
+    end
+    if !overflowed
+        C = zeros(T, n, n)
         for i in 1:n; C[i, i] = 1; end
         Bcur = B0
         for k in s.mutation_path
             C = _mutate_C(C, Bcur, k)
             Bcur = _mutate_matrix(Bcur, k)
+            if T !== BigInt &&
+               max(maximum(abs, Bcur; init = zero(T)), maximum(abs, C; init = zero(T))) > _MGS_ENTRY_LIMIT
+                overflowed = true
+                break
+            end
         end
+        overflowed || return n, B, C
     end
-    return n, B, C
+    Bbig = BigInt.(s.quiver.B[1:n, 1:n])
+    B0big = copy(Bbig)
+    for k in reverse(s.mutation_path); B0big = _mutate_matrix(B0big, k); end
+    Cbig = zeros(BigInt, n, n)
+    for i in 1:n; Cbig[i, i] = 1; end
+    Bcur = B0big
+    for k in s.mutation_path
+        Cbig = _mutate_C(Cbig, Bcur, k)
+        Bcur = _mutate_matrix(Bcur, k)
+    end
+    return n, B, T.(Cbig)
 end
+
+_initial_BC_int128(s::Seed) = _initial_BC(Int128, s)
 
 function maximal_green_sequences(s::Seed; max_length::Int = 100, max_count::Int = 1000)
     n, B, C = _initial_BC_int128(s)
@@ -257,13 +287,7 @@ Int64[]
 ```
 """
 function mgs_length_spectrum(s::Seed; max_length::Int = 100, max_states::Int = 10^6)
-    n = s.quiver.n_mutable
-    B0 = Int128.(s.quiver.B[1:n, 1:n])
-    if s isa Seed{PrincipalCoefficients}
-        C0 = Int128.(cmatrix(s))
-    else
-        C0 = zeros(Int128, n, n); for i in 1:n; C0[i, i] = 1; end
-    end
+    n, B0, C0 = _initial_BC_int128(s)
 
     # memo[canonical state] = (budget, first brick of one MGS completion for
     # each completion length ≤ budget). The green state graph has no cycles
@@ -369,13 +393,7 @@ julia> reddening_search(Quiver([0 2 -3; -2 0 2; 3 -2 0])).min_length
 ```
 """
 function reddening_search(s::Seed; max_length::Int = 100, max_nodes::Int = 10^6)
-    n = s.quiver.n_mutable
-    B0 = Int128.(s.quiver.B[1:n, 1:n])
-    if s isa Seed{PrincipalCoefficients}
-        C0 = Int128.(cmatrix(s))
-    else
-        C0 = zeros(Int128, n, n); for i in 1:n; C0[i, i] = 1; end
-    end
+    n, B0, C0 = _initial_BC_int128(s)
 
     notfound = (status = :unknown, min_length = nothing, sequence = nothing)
     _red(C) = all(k -> all(<=(0), view(C, :, k)), 1:n)
@@ -472,12 +490,17 @@ end
 function _verify_replay(::Type{T}, s::Seed, word::AbstractVector{<:Integer},
                         require_maximal::Bool,
                         require_green::Bool = true) where {T <: Integer}
-    n = s.quiver.n_mutable
-    B = T.(s.quiver.B[1:n, 1:n])
-    if s isa Seed{PrincipalCoefficients}
-        C = T.(cmatrix(s))
-    else
-        C = zeros(T, n, n); for i in 1:n; C[i, i] = 1; end
+    n, B, C = try
+        _initial_BC(T, s)
+    catch e
+        if T !== BigInt && (e isa InexactError || e isa OverflowError)
+            return :overflow
+        end
+        rethrow()
+    end
+    if T !== BigInt &&
+       max(maximum(abs, B; init = zero(T)), maximum(abs, C; init = zero(T))) > _MGS_ENTRY_LIMIT
+        return :overflow
     end
 
     reject(reason) = (valid = false, maximal = false, charges = nothing, reason = reason)

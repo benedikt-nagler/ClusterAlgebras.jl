@@ -373,13 +373,48 @@
             @test length(sts) == 1
         end
 
-        # Quiver method, and an already-all-red seed as a length-0 sequence. The
-        # seed must carry principal coefficients: c-vectors do not exist on a
-        # trivial-coefficient seed, where the search restarts from C = I.
+        # Quiver method, and an already-all-red seed as a length-0 sequence.
         @test reddening_search(Quiver(:A, 2)).status === :found
         red2 = mutate(extend(Seed(Quiver(:A, 2))), [2, 1])
         @test is_all_red(red2)
         @test reddening_search(red2).min_length == 0
+    end
+
+    @testset "already-mutated TrivialCoefficients seed agrees with extend(s)" begin
+        # Late extension replays s.mutation_path, so every green/red sequence
+        # function must agree on s and extend(s).
+        for (q, path) in ((Quiver(:A, 2), [1]),
+                          (Quiver(:A, 2), [2, 1]),
+                          (Quiver(:A, 3), [1, 3]))
+            s_triv = mutate(Seed(q), path)
+            s_prin = extend(s_triv)
+
+            @test Set(maximal_green_sequences(s_triv)) == Set(maximal_green_sequences(s_prin))
+
+            ms_t = mgs_search(s_triv)
+            ms_p = mgs_search(s_prin)
+            @test ms_t.status == ms_p.status
+            @test ms_t.min_length == ms_p.min_length
+
+            sp_t = mgs_length_spectrum(s_triv)
+            sp_p = mgs_length_spectrum(s_prin)
+            @test sp_t.status == sp_p.status
+            @test sp_t.lengths == sp_p.lengths
+            for len in sp_t.lengths
+                @test verify_mutation_sequence(s_triv, sp_t.witnesses[len]).valid
+                @test verify_mutation_sequence(s_prin, sp_t.witnesses[len]).valid
+            end
+
+            rd_t = reddening_search(s_triv)
+            rd_p = reddening_search(s_prin)
+            @test rd_t.status == rd_p.status
+            @test rd_t.min_length == rd_p.min_length
+            @test verify_mutation_sequence(s_triv, rd_t.sequence; require_green = false).valid
+
+            seq = ms_p.sequence
+            @test green_sequence_signs(s_triv, seq) == green_sequence_signs(s_prin, seq)
+            @test verify_mutation_sequence(s_triv, seq) == verify_mutation_sequence(s_prin, seq)
+        end
     end
 
 end
