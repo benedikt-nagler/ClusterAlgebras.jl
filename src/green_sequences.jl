@@ -37,28 +37,6 @@ _green_vertices(s::Seed{PrincipalCoefficients}) =
 # green-sequence searches below stays exact.
 const _MGS_ENTRY_LIMIT = Int128(2)^62
 
-"""
-    maximal_green_sequences(s::Seed; max_length::Int=100, max_count::Int=1000)
-                            → Vector{Vector{Int}}
-
-Enumerate all maximal green sequences (MGS) starting from `s` via
-depth-first search.
-
-A *maximal green sequence* is a mutation sequence where every mutation is at a
-green vertex (c-vector all ≥ 0) and the sequence is maximal: it terminates
-when no green vertex remains (equivalently, all c-vectors are red).
-
-If `s` has `TrivialCoefficients` it is automatically extended to principal
-coefficients before the search.
-
-The search prunes any branch whose length exceeds `max_length`, and stops
-globally once `max_count` complete sequences have been collected.  For
-mutation-finite quivers of moderate rank the defaults are sufficient; raise
-`max_length` or lower `max_count` as needed.
-
-Returns a `Vector{Vector{Int}}`; each inner vector lists the mutable vertex
-indices mutated in order.
-"""
 function _initial_BC(::Type{T}, s::Seed) where {T <: Integer}
     n = s.quiver.n_mutable
     B = T.(s.quiver.B[1:n, 1:n])
@@ -112,6 +90,28 @@ end
 
 _initial_BC_int128(s::Seed) = _initial_BC(Int128, s)
 
+"""
+    maximal_green_sequences(s::Seed; max_length::Int=100, max_count::Int=1000)
+                            → Vector{Vector{Int}}
+
+Enumerate all maximal green sequences (MGS) starting from `s` via
+depth-first search.
+
+A *maximal green sequence* is a mutation sequence where every mutation is at a
+green vertex (c-vector all ≥ 0) and the sequence is maximal: it terminates
+when no green vertex remains (equivalently, all c-vectors are red).
+
+If `s` has `TrivialCoefficients` it is automatically extended to principal
+coefficients before the search.
+
+The search prunes any branch whose length exceeds `max_length`, and stops
+globally once `max_count` complete sequences have been collected.  For
+mutation-finite quivers of moderate rank the defaults are sufficient; raise
+`max_length` or lower `max_count` as needed.
+
+Returns a `Vector{Vector{Int}}`; each inner vector lists the mutable vertex
+indices mutated in order.
+"""
 function maximal_green_sequences(s::Seed; max_length::Int = 100, max_count::Int = 1000)
     n, B, C = _initial_BC_int128(s)
     results = Vector{Vector{Int}}()

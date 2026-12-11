@@ -287,17 +287,6 @@ function is_finite_type(q::Quiver)
     return true
 end
 
-"""
-    is_affine_type(q::Quiver) -> Bool
-
-Return `true` if `q` is of affine (tame) cluster type: the symmetrized Cartan
-companion `D·A` of an acyclic mutation representative is positive semidefinite
-of corank 1 (all leading principal minors of size 1:n−1 positive; determinant 0).
-
-Searches the mutation class for an acyclic representative (up to 30 000 quivers).
-
-Note: affine type differs from finite type; the Markov quiver is neither.
-"""
 function _is_pd_matrix(S::Matrix{Int})
     n = size(S, 1)
     for k in 1:n
@@ -315,6 +304,17 @@ function _is_connected_affine_matrix(S::Matrix{Int})
     return _det_int(S) == 0
 end
 
+"""
+    is_affine_type(q::Quiver) -> Bool
+
+Return `true` if `q` is of affine (tame) cluster type: the symmetrized Cartan
+companion `D·A` of an acyclic mutation representative is positive semidefinite
+of corank 1 (all leading principal minors of size 1:n−1 positive; determinant 0).
+
+Searches the mutation class for an acyclic representative (up to 30 000 quivers).
+
+Note: affine type differs from finite type; the Markov quiver is neither.
+"""
 function is_affine_type(q::Quiver)
     n = q.n_mutable
     n == 0 && return false

@@ -282,6 +282,18 @@ function _ks_ring(truncation_degree::Int)
     return R, F(v0)
 end
 
+function _ks_dilog_product_in(w::QuantumDilogWord, F, v, truncation_degree::Int)
+    n = size(w.skew, 1)
+    result = Dict{Vector{Int}, elem_type(F)}(zeros(Int, n) => one(F))
+    for (t, γ) in enumerate(w.charges)
+        factor = _dilog_factor(γ, F, v, truncation_degree, w.weights[t],
+                               w.shifts[t], w.signs[t])
+        factor = _qt_pow(factor, w.exponents[t], w.skew, v, truncation_degree)
+        result = _qt_mul(result, factor, w.skew, v, truncation_degree)
+    end
+    return result
+end
+
 """
     ks_dilog_product(w::QuantumDilogWord; truncation_degree::Int=6)
         → Dict{Vector{Int}, coefficient}
@@ -310,18 +322,6 @@ and for `G₂` the octagon one.  These conventions (product order, sign of the s
 form, `q^{1/2}` powers, the `q^{d_k}` weighting) are pinned by the corresponding
 tests in `test/test_ks_dilog.jl`.
 """
-function _ks_dilog_product_in(w::QuantumDilogWord, F, v, truncation_degree::Int)
-    n = size(w.skew, 1)
-    result = Dict{Vector{Int}, elem_type(F)}(zeros(Int, n) => one(F))
-    for (t, γ) in enumerate(w.charges)
-        factor = _dilog_factor(γ, F, v, truncation_degree, w.weights[t],
-                               w.shifts[t], w.signs[t])
-        factor = _qt_pow(factor, w.exponents[t], w.skew, v, truncation_degree)
-        result = _qt_mul(result, factor, w.skew, v, truncation_degree)
-    end
-    return result
-end
-
 function ks_dilog_product(w::QuantumDilogWord; truncation_degree::Int = 6)
     _, v = _ks_ring(truncation_degree)
     return _ks_dilog_product_in(w, parent(v), v, truncation_degree)
